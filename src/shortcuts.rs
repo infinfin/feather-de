@@ -104,11 +104,21 @@ actions! {
     Maximize, "maximize", "Полноэкранный режим", SUPER, k::KEY_f;
     Hide, "hide", "Скрыть программу", SUPER, k::KEY_h;
     HideOthers, "hide-others", "Скрыть остальные", SUPER | ALT, k::KEY_h;
+    /*
     Mission, "mission", "Обзор окон и столов", CTRL | ALT, k::KEY_Up;
     PreviousSpace, "previous-space", "Предыдущий стол", CTRL | ALT, k::KEY_Left;
     NextSpace, "next-space", "Следующий стол", CTRL | ALT, k::KEY_Right;
     MovePrevious, "move-previous", "Окно на предыдущий стол", CTRL | ALT | SHIFT, k::KEY_Left;
     MoveNext, "move-next", "Окно на следующий стол", CTRL | ALT | SHIFT, k::KEY_Right;
+     */
+    // Ctrl + Alt + /
+    Mission, "mission", "Обзор окон и столов", CTRL | ALT, k::KEY_slash;
+    // switch space:             Super + Alt + ↑ / ↓   (old: Ctrl + Alt + ← / →)
+    PreviousSpace, "previous-space", "Предыдущий стол",       SUPER | ALT, k::KEY_Up;
+    NextSpace, "next-space", "Следующий стол",                SUPER | ALT, k::KEY_Down;
+    // tile moving across space: Super + Shift + ↑ / ↓ (old: Ctrl + Alt + Shift + ← / →)
+    MovePrevious, "move-previous", "Окно на предыдущий стол", SUPER | SHIFT, k::KEY_Up;
+    MoveNext, "move-next", "Окно на следующий стол",          SUPER | SHIFT, k::KEY_Down;
     SpaceMode, "space-mode", "Режим рабочего стола", CTRL | ALT, k::KEY_m;
     DropShelf, "drop-shelf", "Полка перетаскивания", SUPER, k::KEY_d;
     MenuHud, "menu-hud", "Поиск по меню", SUPER, k::KEY_slash;
@@ -120,10 +130,20 @@ actions! {
     ScratchMove, "scratch-move", "Окно на подложку и обратно", SUPER | SHIFT, k::KEY_s;
     ClipboardHistory, "clipboard-history", "История буфера обмена", SUPER | SHIFT, k::KEY_v;
     Emoji, "emoji", "Панель эмодзи", SUPER, k::KEY_period;
+    /*
     TileLeft, "tile-left", "Окно влево", CTRL | SUPER, k::KEY_Left;
     TileRight, "tile-right", "Окно вправо", CTRL | SUPER, k::KEY_Right;
     TileUp, "tile-up", "Окно вверх", CTRL | SUPER, k::KEY_Up;
     TileDown, "tile-down", "Окно вниз", CTRL | SUPER, k::KEY_Down;
+     */
+    // horizontal size: Super + equal/minus (old: Super + Ctrl + ← / →)
+    TileRight, "tile-right", "Окно вправо", SUPER, k::KEY_equal;
+    TileLeft, "tile-left", "Окно влево", SUPER, k::KEY_minus;
+    // vertical size: Super + Alt + equal/minus (old: Super + Ctrl + ↑ / ↓)
+    TileDown, "tile-down", "Окно вниз", SUPER | ALT, k::KEY_equal;
+    TileUp, "tile-up", "Окно вверх", SUPER | ALT, k::KEY_minus;
+    // TileUp, "tile-up", "Окно вверх", SUPER | CTRL, k::KEY_Up;
+    // TileDown, "tile-down", "Окно вниз", SUPER | CTRL, k::KEY_Down;
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

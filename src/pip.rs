@@ -12,7 +12,8 @@ use crate::spaces::MAX_SPACES;
 use crate::window::ManagedWindow;
 use crate::FeatherCompositor;
 
-pub const PIP_MARGIN: i32 = 16;
+pub const PIP_MARGIN: i32 = 8;
+pub const PIP_INITIAL_WIDTH: f32 = 0.45;
 pub const PIP_GHOST_ALPHA: f32 = 0.68;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -99,6 +100,10 @@ pub fn pip_initial_size(
     };
     let target_h = ((target_w as f32 / aspect).round() as i32)
         .clamp(180, 360)
+        .clamp(min_h, max_h.max(min_h));
+    let target_w = ((area.w as f32 * PIP_INITIAL_WIDTH).round() as i32)
+        .clamp(min_w, max_w.max(min_w));
+    let target_h = ((target_w as f32 * (9.0 / 16.0)).round() as i32)
         .clamp(min_h, max_h.max(min_h));
     (target_w, target_h)
 }

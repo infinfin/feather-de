@@ -1379,10 +1379,13 @@ impl MacShell {
         };
         // Buffer and axes for the saved Dock edge (a side Dock's is turned)
         shell.resize_dock();
+        // welcome notification
+        if !true {
         shell.notify(
             "Добро пожаловать в Пёрышко",
             "Alt+Tab — приложения • Super+Space — Spotlight • Alt+Shift — язык",
         );
+        }
         shell
     }
 
@@ -3599,7 +3602,9 @@ impl MacShell {
                 }
                 if space_mode != crate::space_layout::SpaceMode::Free {
                     let label = space_mode.short_label();
+                    let label = "";
                     let width = fonts.measure_text(label, 12.0, false) + 38.0;
+                    let width = width - 20.0;
                     if hover == Some(TopbarItem::SpaceMode) {
                         highlight(&mut pm, rx - width + 1.0, rx - 1.0);
                     }
@@ -3617,7 +3622,8 @@ impl MacShell {
                     fonts.draw_text(&mut pm,&label,rx-width+7.0,text_y+0.5,12.0,bar.text,false);
                     hits.push((rx-width,rx,TopbarItem::Battery));rx-=width;
                 }
-                for (hit,opened) in [(TopbarItem::ControlCenter,cc_open&&!sound_open),(TopbarItem::Spotlight,sp_open),(TopbarItem::Wifi,false),(TopbarItem::Sound,sound_open)]{
+                // for (hit,opened) in [(TopbarItem::ControlCenter,cc_open&&!sound_open),(TopbarItem::Spotlight,sp_open),(TopbarItem::Wifi,false),(TopbarItem::Sound,sound_open)]{
+                for (hit,opened) in [(TopbarItem::Sound,sound_open), (TopbarItem::Wifi,false), (TopbarItem::ControlCenter,cc_open&&!sound_open), (TopbarItem::Spotlight,sp_open)]{
                     if hit==TopbarItem::Wifi&&!has_wifi {continue;}
                     if opened||hover==Some(hit){highlight(&mut pm,rx-29.0,rx-1.0);}
                     let center=rx-15.0;

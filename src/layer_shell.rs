@@ -3,7 +3,7 @@
 //! arranges the surfaces; here is a plain list of them for the scene, the pointer and the
 //! keyboard, rebuilt only when a layer surface commits or a monitor changes.
 use smithay::{
-    delegate_layer_shell,
+    // delegate_layer_shell,
     desktop::{layer_map_for_output, LayerSurface as MappedLayer, PopupManager, WindowSurfaceType},
     output::Output,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
@@ -59,7 +59,7 @@ impl WlrLayerShellHandler for FeatherCompositor {
         self.refresh_focus();
     }
 }
-delegate_layer_shell!(FeatherCompositor);
+// delegate_layer_shell!(FeatherCompositor);
 
 impl FeatherCompositor {
     /// Rearranges and rebuilds the list; the Dock and windows make room for exclusive zones

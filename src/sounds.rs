@@ -319,7 +319,7 @@ impl smithay::wayland::xdg_system_bell::XdgSystemBellHandler for crate::FeatherC
         self.system_bell(surface);
     }
 }
-smithay::delegate_xdg_system_bell!(crate::FeatherCompositor);
+// smithay::delegate_xdg_system_bell!(crate::FeatherCompositor);
 
 #[cfg(test)]
 mod tests {

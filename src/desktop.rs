@@ -47,7 +47,7 @@ use smithay::{
     },
     utils::{Rectangle, Transform, SERIAL_COUNTER},
     wayland::selection::data_device::{
-        current_data_device_selection_userdata, request_data_device_client_selection, start_dnd, with_source_metadata, SourceMetadata,
+        current_data_device_selection_userdata, request_data_device_client_selection, //start_dnd, with_source_metadata, SourceMetadata,
     },
 };
 
@@ -825,6 +825,69 @@ fn read_pipe(mut file: std::fs::File) -> (Vec<PathBuf>, Vec<String>) {
     (paths, urls)
 }
 
+// todo2
+use std::{
+    sync::Arc,
+    os::fd::OwnedFd,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use smithay::{
+    input::dnd::{OfferData, Source},
+    // reexports::wayland_server::protocol::wl_data_device_manager::DndAction,
+};
+use smithay::input::dnd::SourceMetadata;
+use smithay::utils::IsAlive;
+use wayland_server::backend::smallvec::SmallVec;
+
+#[derive(Clone)]
+struct DesktopIconSource {
+    paths: Vec<PathBuf>,
+    // alive: AtomicBool,
+    alive: Arc<AtomicBool>,
+}
+
+impl IsAlive for DesktopIconSource {
+    fn alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+}
+
+impl Source for DesktopIconSource {
+    fn metadata(&self) -> Option<SourceMetadata> {
+        Some(SourceMetadata {
+            mime_types: file_formats(&[]).into_iter().map(|(m, _)| m).collect(),
+            dnd_actions: smallvec::smallvec![
+                smithay::input::dnd::DndAction::Copy,
+                smithay::input::dnd::DndAction::Move
+            ],
+        })
+    }
+
+    fn choose_action(&self, _action: smithay::input::dnd::DndAction) {
+        // feather-de handles copying/moving on drop rather than altering behavior mid-drag, make it an empty no-op
+    }
+
+    fn send(&self, mime_type: &str, fd: OwnedFd) {
+        let Some((_, data)) = file_formats(&self.paths).into_iter().find(|(m, _)| m == mime_type) else {
+            return;
+        };
+        let _ = std::thread::Builder::new().name("feather-dnd-send".into()).spawn(move || {
+            let _ = std::fs::File::from(fd).write_all(&data);
+        });
+    }
+
+    fn drop_performed(&self) {}
+
+    fn cancel(&self) {
+        self.alive.store(false, Ordering::Release);
+    }
+
+    fn finished(&self) {
+        self.alive.store(false, Ordering::Release);
+    }
+}
+
 impl FeatherCompositor {
     /// Reads the desktop folder now and on every inotify change of it
     pub fn start_desktop(&mut self) -> Result<(), Box<dyn std::error::Error>> {
@@ -1094,9 +1157,33 @@ impl FeatherCompositor {
     fn start_icon_drag(&mut self, mut drag: IconDrag) {
         drag.active = true;
         let start = drag.start;
+
+        let source = DesktopIconSource {
+            paths: drag.paths.clone(),
+            // alive: AtomicBool::new(true),
+            alive: Arc::new(AtomicBool::new(true)),
+        };
+
         self.shell.desktop.drag = Some(drag);
         // The release must reach the grab, although the press was ours
         self.consumed_buttons.retain(|&b| b != BTN_LEFT);
+
+        let start_data = GrabStartData {
+            focus: None,
+            button: BTN_LEFT,
+            location: start.into(),
+        };
+
+        use smithay::input::{
+            dnd::DnDGrab,
+            pointer::Focus,
+        };
+        if let Some(pointer) = self.seat.get_pointer() {
+            let grab = DnDGrab::new_pointer(&self.display_handle, start_data, source, self.seat.clone());
+            pointer.set_grab(self, grab, SERIAL_COUNTER.next_serial(), Focus::Keep);
+        }
+
+        /*
         let metadata = SourceMetadata {
             mime_types: file_formats(&[]).into_iter().map(|(m, _)| m).collect(),
             dnd_action: DndAction::Copy | DndAction::Move,
@@ -1104,6 +1191,7 @@ impl FeatherCompositor {
         let start_data = GrabStartData { focus: None, button: BTN_LEFT, location: start.into() };
         let (dh, seat) = (self.display_handle.clone(), self.seat.clone());
         start_dnd(&dh, &seat, self, SERIAL_COUNTER.next_serial(), Some(start_data), None, metadata);
+         */
         self.needs_redraw = true;
     }
 
@@ -1215,7 +1303,8 @@ impl FeatherCompositor {
             self.drop_shelf_client_drag_started(None, None, false);
             return;
         };
-        let offers_files = with_source_metadata(&source, |m| m.mime_types.iter().any(|t| t == URI_LIST)).unwrap_or(false);
+        let offers_files = source.metadata().is_some_and(|m| m.mime_types.iter().any(|t| t == URI_LIST));
+        // let offers_files = with_source_metadata(&source, |m| m.mime_types.iter().any(|t| t == URI_LIST)).unwrap_or(false);
         if !offers_files {
             self.drop_shelf_client_drag_started(Some(&source), None, false);
             return;

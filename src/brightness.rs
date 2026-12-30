@@ -33,6 +33,9 @@ impl Brightness {
                     state.shell.overlay_dirty = true;
                     state.needs_redraw = true;
                 }
+                if let Some(value) = value {
+                    state.auto_brightness.init(value * 100.0);
+                }
             }
         })?;
         let (tx, rx) = mpsc::channel::<f32>();
@@ -148,6 +151,20 @@ fn worker(rx: mpsc::Receiver<f32>, updates: channel::Sender<Update>) {
 
 impl FeatherCompositor {
     pub fn set_brightness(&mut self, value: f32) {
+        let value = value.clamp(0.0, 1.0);
+        if let Some(b) = &self.brightness {
+            b.set(value);
+        }
+        if self.shell.cc.brightness.is_some() {
+            self.shell.cc.brightness = Some(value);
+            self.shell.overlay_dirty = true;
+            self.needs_redraw = true;
+        }
+        self.auto_brightness.on_manual_brightness_changed(value * 100.0);
+    }
+
+    pub fn apply_brightness(&mut self, value: f32) {
+        // self.shell.notify(format!("set brightness: {value:.2}"), if let Some(old_value) = self.shell.cc.brightness { format!("{old_value:.2}") } else { "".to_string() });
         let value = value.clamp(0.0, 1.0);
         if let Some(b) = &self.brightness {
             b.set(value);

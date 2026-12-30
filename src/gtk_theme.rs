@@ -233,6 +233,7 @@ fn install_theme(d: &Dirs) {
 
 /// Turns the theme on for the current appearance (also used when it changes)
 pub fn apply(dark: bool) {
+    if true { return; }
     let _ = std::thread::Builder::new().name("feather-gtk-theme".into()).spawn(move || apply_in(&Dirs::user(), dark));
 }
 

@@ -1122,8 +1122,9 @@ pub fn draw_control_center_icon(pixmap: &mut PixmapMut, cx: f32, cy: f32, color:
 
 /// Wi-Fi fan glyph (three arcs and a dot)
 pub fn draw_wifi_icon(pixmap: &mut PixmapMut, cx: f32, cy: f32, color: Color, enabled: bool) {
+    let cy = cy + 2.;
     let color = if enabled { color } else { with_alpha(color, 0.35) };
-    for (i, r) in [3.0f32, 6.2, 9.4].iter().enumerate() {
+    for (i, r) in [3.6f32, 6.5, 9.4].iter().enumerate() {
         let mut pb = PathBuilder::new();
         let a0 = -std::f32::consts::FRAC_PI_4 * 3.0;
         let a1 = -std::f32::consts::FRAC_PI_4;

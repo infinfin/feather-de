@@ -17,8 +17,8 @@ use zbus::{
     zvariant::{OwnedObjectPath, OwnedValue, Value},
     ObjectServer,
 };
-const NAME: &str = "org.freedesktop.impl.portal.desktop.feather";
-const OBJECT: &str = "/org/freedesktop/portal/desktop";
+pub const NAME: &str = "org.freedesktop.impl.portal.desktop.feather";
+pub const OBJECT: &str = "/org/freedesktop/portal/desktop";
 type Options = HashMap<String, OwnedValue>;
 type Reply = (u32, Options);
 type WireFilter = (String, Vec<(u32, String)>);
@@ -1046,6 +1046,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .serve_at(OBJECT, AccessPortal)?
             .serve_at(OBJECT, ScreenshotPortal)?
             .serve_at(OBJECT, ScreenCastPortal::default())?
+            .serve_at(OBJECT, crate::portal::SettingsPortal {
+                font_name: Arc::new(std::sync::RwLock::new("SF Pro Display 11".to_string())),
+                color_scheme: Arc::new(std::sync::RwLock::new(0)),
+            })?
+            .serve_at(OBJECT, crate::portal::InhibitPortal)?
             .build()
             .await?;
         std::future::pending::<()>().await;
@@ -1054,7 +1059,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 const OLD_PORTALS_CONF: &[u8] =
     b"[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=feather;gtk\n";
-const DEFAULT_PORTALS_CONF: &[u8] = b"[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=feather;gtk\norg.freedesktop.impl.portal.Access=feather;gtk\norg.freedesktop.impl.portal.Screenshot=feather;gtk\norg.freedesktop.impl.portal.ScreenCast=feather\n";
+const DEFAULT_PORTALS_CONF: &[u8] = b"[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=feather;gtk\norg.freedesktop.impl.portal.Access=feather;gtk\norg.freedesktop.impl.portal.Screenshot=feather;gtk\norg.freedesktop.impl.portal.ScreenCast=feather\norg.freedesktop.impl.portal.Settings=feather;gtk\norg.freedesktop.impl.portal.Inhibit=feather;gtk\n";
 
 /// User-scoped descriptor + DE-specific preference; do not replace other DEs or user overrides.
 pub fn configure(config: &Path, data: &Path, exe: &Path) -> std::io::Result<()> {
@@ -1063,7 +1068,7 @@ pub fn configure(config: &Path, data: &Path, exe: &Path) -> std::io::Result<()> 
     std::fs::write(
         portals.join("feather.portal"),
         format!(
-            "[portal]\nDBusName={NAME}\nInterfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.ScreenCast;\nUseIn=FeatherDE;\n"
+            "[portal]\nDBusName={NAME}\nInterfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.ScreenCast;org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;\nUseIn=FeatherDE;\n"
         ),
     )?;
     let conf = config.join("xdg-desktop-portal");

@@ -17,6 +17,7 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::compositor::get_parent,
 };
+use smithay::backend::input::InputTime;
 
 use crate::{
     apps::BuiltinWindowKind,
@@ -51,6 +52,7 @@ const PINCH_OUT_SCALE: f64 = 1.28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GestureAction {
+    SpaceLayoutFocus2(crate::tiling::Dir),
     /// Horizontal 3/4-finger swipe: switch desktop left (-1) or right (+1)
     SpaceStep(i32),
     /// Vertical 3/4-finger swipe up: open Mission Control (or close Launchpad first)
@@ -90,6 +92,34 @@ impl GestureState {
         self.swipe_dy += dy;
         let ax = self.swipe_dx.abs();
         let ay = self.swipe_dy.abs();
+        if true {
+            // 3/4-finger swipe gesture
+            return
+                if ax >= SWIPE_THRESHOLD && ax > ay * SWIPE_AXIS_RATIO {
+                    // swipe horizontal
+                    self.swipe_fired = true;
+                    let dir = if self.swipe_dx < 0.0 { 1 } else { -1 };
+                    let dir = if natural { dir } else { -dir };
+                    let dir = if dir == -1 { crate::tiling::Dir::Left } else { crate::tiling::Dir::Right };
+                    Some(GestureAction::SpaceLayoutFocus2(dir))
+                } else
+                if ay >= SWIPE_THRESHOLD && ay > ax * SWIPE_AXIS_RATIO {
+                    // swipe vertical
+                    self.swipe_fired = true;
+                    if self.swipe_fingers == 4 {
+                        if self.swipe_dy < 0.0 {
+                            Some(GestureAction::OpenMission)
+                        } else {
+                            Some(GestureAction::CloseMission)
+                        }
+                    } else {
+                        let dir = if self.swipe_dy < 0.0 { 1 } else { -1 };
+                        Some(GestureAction::SpaceStep(if natural { dir } else { -dir }))
+                    }
+                } else {
+                    None
+                }
+        }
         if ax >= SWIPE_THRESHOLD && ax > ay * SWIPE_AXIS_RATIO {
             self.swipe_fired = true;
             // Natural touchpad: fingers moving left (dx < 0) pull the right desktop (+1) in
@@ -372,13 +402,13 @@ impl FeatherCompositor {
             InputEvent::PointerMotion { event } => {
                 // Relative motion (mice/touchpads on DRM): libinput already applied acceleration
                 let delta = event.delta();
-                self.game_relative_motion(delta, event.delta_unaccel(), Event::time(&event));
+                self.game_relative_motion(delta, event.delta_unaccel(), Event::time(&event).micros());
                 let p = crate::monitors::project(
                     &self.monitor_rects(),
                     (self.pointer_location.x + delta.x, self.pointer_location.y + delta.y),
                 );
                 let pos = Point::from(p);
-                self.on_pointer_motion(pos, Event::time_msec(&event));
+                self.on_pointer_motion(pos, Event::time(&event));
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 let r = self
@@ -390,11 +420,11 @@ impl FeatherCompositor {
                     .unwrap_or_else(|| self.monitor_at(0.0, 0.0));
                 let local = event.position_transformed((r.w, r.h).into());
                 let pos = Point::from((local.x + r.x as f64, local.y + r.y as f64));
-                self.on_pointer_motion(pos, Event::time_msec(&event));
+                self.on_pointer_motion(pos, Event::time(&event));
             }
             InputEvent::PointerButton { event } => {
                 self.needs_redraw = true;
-                self.on_pointer_button(event.button_code(), event.state(), Event::time_msec(&event));
+                self.on_pointer_button(event.button_code(), event.state(), Event::time(&event));
                 self.sync_modal_keyboard_focus();
             }
             InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(event),
@@ -434,6 +464,9 @@ impl FeatherCompositor {
         self.needs_redraw = true;
         self.close_ring();
         match action {
+            GestureAction::SpaceLayoutFocus2(dir) => {
+                self.space_layout_focus_dir(dir);
+            }
             GestureAction::SpaceStep(delta) => {
                 if let Some(lp) = self.shell.launchpad.as_mut() {
                     if lp.scroll(delta as f64, true) {
@@ -479,7 +512,7 @@ impl FeatherCompositor {
     fn on_keyboard<B: InputBackend>(&mut self, event: B::KeyboardKeyEvent) {
         let keycode = event.key_code();
         let key_state = event.state();
-        self.process_keyboard_key(keycode,key_state,Event::time_msec(&event));
+        self.process_keyboard_key(keycode,key_state,Event::time(&event));
     }
 }
 
@@ -496,7 +529,7 @@ impl smithay::input::keyboard::KeyboardGrab<FeatherCompositor> for DiscardKeyGra
         _state: KeyState,
         _modifiers: Option<smithay::input::keyboard::ModifiersState>,
         _serial: smithay::utils::Serial,
-        _time: u32,
+        _time: InputTime,
     ) {
     }
     fn set_focus(
@@ -519,7 +552,7 @@ impl FeatherCompositor {
         &mut self,
         keycode: smithay::input::keyboard::Keycode,
         serial: smithay::utils::Serial,
-        time: u32,
+        time: InputTime,
         sync_mods: bool,
     ) {
         let keyboard = self.keyboard.clone();
@@ -549,27 +582,29 @@ impl FeatherCompositor {
     }
     pub(crate) fn clear_all_forwarded_pressed_keys(&mut self) {
         let held: Vec<_> = self.keyboard.pressed_keys().into_iter().collect();
+        let time = InputTime::from_millis(0);
         for keycode in held {
-            self.clear_forwarded_pressed_key(keycode, SERIAL_COUNTER.next_serial(), 0, false);
+            self.clear_forwarded_pressed_key(keycode, SERIAL_COUNTER.next_serial(), time, false);
         }
     }
     pub(crate) fn consume_held_switcher_modifiers(&mut self) {
         let held = self.keyboard.pressed_keys();
+        let time = InputTime::from_millis(0);
         for evdev in [56u32, 100, 125, 126] {
             let code: smithay::input::keyboard::Keycode = (evdev + 8).into();
             if held.contains(&code) {
                 self.shell.switcher_keys.insert(code);
-                self.clear_forwarded_pressed_key(code, SERIAL_COUNTER.next_serial(), 0, false);
+                self.clear_forwarded_pressed_key(code, SERIAL_COUNTER.next_serial(), time, false);
             }
         }
     }
     pub fn debug_keyboard_key(&mut self,evdev:u32,pressed:bool){
-        self.process_keyboard_key((evdev+8).into(),if pressed{KeyState::Pressed}else{KeyState::Released},self.start_time.elapsed().as_millis() as u32);
+        self.process_keyboard_key((evdev+8).into(),if pressed{KeyState::Pressed}else{KeyState::Released},self.start_time_ms());
     }
     pub fn is_modifier_keycode(keycode: smithay::input::keyboard::Keycode) -> bool {
         matches!(keycode.raw().saturating_sub(8), 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126)
     }
-    pub fn release_latched_modifiers(&mut self, time: u32) {
+    pub fn release_latched_modifiers(&mut self, time: InputTime) {
         let to_release: Vec<_> = self
             .latched_modifiers
             .iter()
@@ -594,7 +629,7 @@ impl FeatherCompositor {
         }
     }
     /// Tap → next language, hold → capitals on, press with capitals on → capitals off.
-    fn caps_switch_key(&mut self, key_state: KeyState, time: u32) {
+    fn caps_switch_key(&mut self, key_state: KeyState, time: InputTime) {
         match key_state {
             KeyState::Pressed => {
                 if self.caps_hold.is_some() {
@@ -640,12 +675,13 @@ impl FeatherCompositor {
         if !hold.done {
             hold.done = true;
             let time = self.start_time.elapsed().as_millis() as u32;
+            let time = InputTime::from_millis(time);
             self.toggle_caps_lock(time);
         }
     }
     /// An ordinary Caps_Lock press and release through XKB: the lock, the LEDs and the
     /// modifiers sent to the focused client stay consistent.
-    fn toggle_caps_lock(&mut self, time: u32) {
+    fn toggle_caps_lock(&mut self, time: InputTime) {
         let keyboard = self.keyboard.clone();
         for state in [KeyState::Pressed, KeyState::Released] {
             keyboard.input::<(), _>(self, CAPS_KEYCODE.into(), state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
@@ -662,11 +698,11 @@ impl FeatherCompositor {
         let (profile, volume) = (self.keyboard_config.typing_profile, self.keyboard_config.typing_volume);
         self.typing_sound.key_event(evdev, key_state == KeyState::Pressed, allowed, profile, volume);
     }
-    fn process_keyboard_key(&mut self,keycode:smithay::input::keyboard::Keycode,key_state:KeyState,time:u32){
+    fn process_keyboard_key(&mut self,keycode:smithay::input::keyboard::Keycode,key_state:KeyState,time:InputTime){
         // Кольцо программ: детектор тапа Super видит каждую клавишу до любых ранних выходов
         let is_super = matches!(keycode.raw().saturating_sub(8), 125 | 126);
         let others_held = self.keyboard.pressed_keys().iter().any(|k| *k != keycode);
-        let super_tapped = self.super_tap.key(keycode.raw(), is_super, key_state == KeyState::Pressed, others_held, time);
+        let super_tapped = self.super_tap.key(keycode.raw(), is_super, key_state == KeyState::Pressed, others_held, time.millis());
         if keycode.raw() == CAPS_KEYCODE
             && self.keyboard_config.caps == crate::settings::Caps::Layout
             && !self.capturing_shortcut()
@@ -891,10 +927,13 @@ impl FeatherCompositor {
                     deferred = Some(KeyAction::Screenshot { shift: false, alt: false });
                     return FilterResult::Intercept(());
                 }
+                /*
+                // Ctrl + Alt + Down: close mission (conflicts with jetbrains line copy)
                 if mods.ctrl && mods.alt && !mods.logo && raw == keysyms::KEY_Down {
                     deferred = Some(KeyAction::Mission {focus_hover:false,close_only:true});
                     return FilterResult::Intercept(());
                 }
+                 */
                 if st.mission_open() && matches!(raw, keysyms::KEY_Escape | keysyms::KEY_Return | keysyms::KEY_KP_Enter) {
                     deferred = Some(KeyAction::Mission { focus_hover: raw != keysyms::KEY_Escape, close_only: true });
                     return FilterResult::Intercept(());
@@ -976,6 +1015,28 @@ impl FeatherCompositor {
             let shell_idle = st.shell.open_menu.is_none() && !st.shell.spotlight_open && st.shell.launchpad.is_none()
                 && !st.shell.control_center_open && st.shell.switcher.is_none();
             if st.shell.scratch_open && shell_idle && !st.mission_open() && st.shell.ring.is_none() && mods.logo {
+                // if sym.raw() == keysyms::KEY_equal {
+                //     deferred = Some(KeyAction::Tile(if mods.shift { crate::tiling::Dir::Down } else { crate::tiling::Dir::Right }));
+                //     repeat_candidate = None;
+                //     return FilterResult::Intercept(());
+                // }
+                // if sym.raw() == keysyms::KEY_minus {
+                //     deferred = Some(KeyAction::Tile(if mods.shift { crate::tiling::Dir::Up } else { crate::tiling::Dir::Left }));
+                //     repeat_candidate = None;
+                //     return FilterResult::Intercept(());
+                // }
+                // Super + equal/minus: horizontal tile sizing
+                // Super + equal/minus + Alt: vertical tile sizing
+                let dir = match sym.raw() {
+                    keysyms::KEY_equal => Some(if !mods.alt { crate::tiling::Dir::Right } else { crate::tiling::Dir::Down }),
+                    keysyms::KEY_minus => Some(if !mods.alt { crate::tiling::Dir::Left } else { crate::tiling::Dir::Up }),
+                    _ => None,
+                };
+                if let Some(dir) = dir {
+                    deferred = Some(KeyAction::Tile(dir));
+                    repeat_candidate = None;
+                    return FilterResult::Intercept(());
+                }
                 let dir = match sym.raw() {
                     keysyms::KEY_Left => Some(crate::tiling::Dir::Left),
                     keysyms::KEY_Right => Some(crate::tiling::Dir::Right),
@@ -984,11 +1045,14 @@ impl FeatherCompositor {
                     _ => None,
                 };
                 if let Some(dir) = dir {
+                    /*
+                    Ctrl + Alt + Arrow: change tile size (conflicts with jetbrains line copy)
                     if (mods.ctrl || mods.alt) && !mods.shift {
                         deferred = Some(KeyAction::Tile(dir));
                         repeat_candidate = None;
                         return FilterResult::Intercept(());
                     }
+                     */
                     if mods.shift && !mods.ctrl && !mods.alt {
                         deferred = Some(KeyAction::ScratchSwap(dir));
                         repeat_candidate = None;
@@ -1014,16 +1078,23 @@ impl FeatherCompositor {
                     _ => None,
                 };
                 if let Some(dir) = dir {
+                    /*
+                    Ctrl + Alt + Arrow: change tile size (conflicts with jetbrains line copy)
                     if (mods.ctrl || mods.alt) && !mods.shift {
                         deferred = Some(KeyAction::Tile(dir));
                         repeat_candidate = None;
                         return FilterResult::Intercept(());
                     }
-                    if mods.shift && !mods.ctrl && !mods.alt {
+                     */
+                    // Super + Shift + Arrow: tile moving (in space)
+                    // if mods.shift && !mods.ctrl && !mods.alt {
+                    // Super + Ctrl + Arrow: tile moving (in space)
+                    if mods.ctrl {
                         deferred = Some(KeyAction::SpaceLayoutSwap(dir));
                         repeat_candidate = None;
                         return FilterResult::Intercept(());
                     }
+                    // Super + Arrow: tile switching (focus)
                     if !mods.ctrl && !mods.alt && !mods.shift {
                         deferred = Some(KeyAction::SpaceLayoutFocus(dir));
                         repeat_candidate = None;
@@ -1083,8 +1154,10 @@ impl FeatherCompositor {
                 }
                 match latin_sym.raw() {
                     keysyms::KEY_equal | keysyms::KEY_plus | keysyms::KEY_minus => {
+                        if !true { // disable keyboard shortcut for display scaling
                         deferred = Some(KeyAction::Shell(ShellClickAction::CycleHiDpiScale));
                         return FilterResult::Intercept(());
+                        }
                     }
                     _ => {}
                 }
@@ -1555,6 +1628,7 @@ impl FeatherCompositor {
     pub fn debug_pointer_motion(&mut self, x: f64, y: f64) {
         self.pointer_capture_suspended = false;
         let time = self.start_time.elapsed().as_millis() as u32;
+        let time = InputTime::from_millis(time);
         self.needs_redraw = true;
         self.on_pointer_motion((x, y).into(), time);
     }
@@ -1562,6 +1636,7 @@ impl FeatherCompositor {
     pub fn debug_pointer_button(&mut self, button: u32, pressed: bool) {
         self.pointer_capture_suspended = false;
         let time = self.start_time.elapsed().as_millis() as u32;
+        let time = InputTime::from_millis(time);
         self.needs_redraw = true;
         let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
         if pressed {
@@ -1606,7 +1681,89 @@ impl FeatherCompositor {
         CursorIcon::Default
     }
 
-    pub(crate) fn on_pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
+    pub(crate) fn warp_pointer_to_window(&mut self, win_id: u64) {
+        let Some(win) = self.windows.iter().find(|w| w.id == win_id && w.is_visible()) else {
+            return;
+        };
+        if win.width <= 0 || win.total_height() <= 0 {
+            return;
+        }
+        let cx = win.x as f64 + win.width as f64 * 0.5;
+        let cy = win.y as f64 + win.total_height() as f64 * 0.5;
+        let pos = Point::from(crate::monitors::project(&self.monitor_rects(), (cx, cy)));
+
+        self.cancel_ffm_hover();
+        self.pointer_location = pos;
+        self.pointer_focus_dirty = true;
+        self.needs_redraw = true;
+
+        // In nested Winit mode, also request the host window to move its cursor
+        if let crate::backend::Backend::Winit(b) = &self.backend {
+            let phys = smithay::reexports::winit::dpi::PhysicalPosition::new(
+                pos.x * self.scale_factor,
+                pos.y * self.scale_factor,
+            );
+            let _ = b.window().set_cursor_position(phys.into());
+        }
+    }
+
+    pub(crate) fn cancel_ffm_hover(&mut self) {
+        if let Some((_, token)) = self.ffm_hover.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    pub(crate) fn commit_ffm_hover(&mut self, target_id: u64) {
+        self.ffm_hover = None;
+
+        // Re-verify preconditions after 100 ms (user might have opened a menu, locked, or started dragging)
+        if self.lock.active
+            || !self.pressed_buttons.is_empty()
+            || self.pointer.is_grabbed()
+            || self.shell.has_open_panel()
+            || self.shell.launchpad.is_some()
+            || self.shell.spotlight_open
+            || self.shell_takes_pointer(self.pointer_location.x, self.pointer_location.y)
+        {
+            return;
+        }
+
+        let top_visible_id = self
+            .windows
+            .iter()
+            .rfind(|w| w.is_visible() && !w.pip_ghost && !self.auxiliary_game_window(w))
+            .map(|w| w.id);
+        if top_visible_id == Some(target_id) {
+            return;
+        }
+
+        let Some(idx) = self
+            .windows
+            .iter()
+            .position(|w| w.id == target_id && w.is_visible() && !w.pip && !self.auxiliary_game_window(w))
+        else {
+            return;
+        };
+
+        self.unfocus_desktop();
+        let win = self.windows.remove(idx);
+        self.windows.push(win);
+        if self.collect_child_dialog_ids(target_id).into_iter().any(|cid| {
+            self.windows
+                .iter()
+                .any(|w| w.id == cid && w.minimized && (w.modal || w.auto_minimized))
+        }) {
+            self.restore_minimized_child_dialogs(target_id);
+        }
+        self.refresh_focus();
+
+        if self.windows.last().map(|w| w.id) != Some(target_id) {
+            // A visible transient/modal child dialog was raised above the clicked parent
+            // self.shell.notify(format!("Child focused: {app_id}"), format!("{}", self.windows.last().unwrap().title));
+        }
+    }
+
+    pub(crate) fn on_pointer_motion(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         let pos = self.constrained_position(pos);
         if self.pointer_locked() {
             return;
@@ -1616,7 +1773,7 @@ impl FeatherCompositor {
         }
     }
 
-    fn on_pointer_motion_unlocked(&mut self, pos: Point<f64, Logical>, time: u32) -> bool {
+    fn on_pointer_motion_unlocked(&mut self, pos: Point<f64, Logical>, time: InputTime) -> bool {
         if self.pointer_location != pos
             && (self.backend.is_drm() || (self.larvis_desktop && !self.larvis_manual_input))
         {
@@ -1749,7 +1906,110 @@ impl FeatherCompositor {
             self.needs_redraw = true;
         }
 
-        let under = self.surface_under_pointer(pos.x, pos.y);
+        let mut under = self.surface_under_pointer(pos.x, pos.y);
+
+        // ---- "Focus Follows Mouse" ----
+        let mut hovered_target: Option<u64> = None;
+
+        //if !self.shell_takes_pointer(pos.x, pos.y) && !self.lock.active && true {
+        let ffm_allowed = self.focus_follows_mouse
+            && !self.lock.active
+            && self.pressed_buttons.is_empty()
+            && !self.pointer.is_grabbed()
+            && !self.shell.has_open_panel()
+            && self.shell.launchpad.is_none()
+            && !self.shell.spotlight_open
+            && !self.shell_takes_pointer(pos.x, pos.y);
+        if ffm_allowed {
+            let (owner, on_popup) = under
+                .as_ref()
+                .map(|(s, _)| self.owner_of_surface(s))
+                .unwrap_or((None, false));
+            // self.dismiss_popups_except(if on_popup { owner.as_ref() } else { None });
+            if !on_popup {
+                let hit_index = match owner {
+                    Some(ref owner) => self.window_index_for_toplevel(owner),
+                    // Built-in windows (SystemSettings, AboutFeather, ShortcutsGuide, etc.) have no Wayland surface (under is None)
+                    None => crate::render::scene_windows_front_to_back(&self.windows)
+                        .find(|w| {
+                            w.is_visible()
+                                && !self.pip_is_ghosted(w)
+                                && (w.contains_point(pos.x, pos.y)
+                                || w.resize_edges_at(pos.x, pos.y).is_some())
+                        })
+                        .and_then(|w| self.windows.iter().position(|win| win.id == w.id)),
+                };
+                if let Some(idx) = hit_index {
+                    // idx != self.windows.len() - 1 breaks when hidden/minimized/off-space windows are at the end of self.windows
+                    //let top = self.windows.iter().rposition(|w| w.is_visible() && !w.pip_ghost && !self.auxiliary_game_window(w));
+                    //let already_focused = self.windows.iter().rfind(|w| w.is_visible() && !w.pip_ghost && !self.auxiliary_game_window(w)).map(|w| w.id) == Some(self.windows[idx].id);
+                    //if !already_focused && !self.windows[idx].in_titlebar(pos.x, pos.y) {
+                    let target_id = self.windows[idx].id;
+                    let top_visible_id = self
+                        .windows
+                        .iter()
+                        .rfind(|w| w.is_visible() && !w.pip_ghost && !self.auxiliary_game_window(w))
+                        .map(|w| w.id);
+                    // ignore PiP windows and auxiliary game windows
+                    let eligible = top_visible_id != Some(target_id)
+                        && !self.windows[idx].in_titlebar(pos.x, pos.y)
+                        && !self.windows[idx].pip
+                        && !self.auxiliary_game_window(&self.windows[idx]);
+                    if eligible {
+                        hovered_target = Some(target_id);
+                    } else
+                    if eligible {
+                        self.unfocus_desktop();
+
+                        let win = self.windows.remove(idx);
+                        let app_id = win.app_id.clone();
+                        self.windows.push(win);
+
+                        if self.collect_child_dialog_ids(target_id).into_iter().any(|cid| {
+                            self.windows
+                                .iter()
+                                .any(|w| w.id == cid && w.minimized && (w.modal || w.auto_minimized))
+                        }) {
+                            // self.shell.notify(format!("restore child: {app_id}"), "");
+                            self.restore_minimized_child_dialogs(target_id);
+                        }
+
+                        self.refresh_focus();
+
+                        if self.windows.last().map(|w| w.id) != Some(target_id) {
+                            // A visible transient/modal child dialog was raised above the clicked parent
+                            // self.shell.notify(format!("Child focused: {app_id}"), format!("{}", self.windows.last().unwrap().title));
+                        }
+
+                        under = self.surface_under_pointer(pos.x, pos.y);
+                    }
+                }
+            }
+        }
+        match (hovered_target, self.ffm_hover.as_ref().map(|(id, _)| *id)) {
+            // Still hovering the same candidate window: let the existing 100 ms timer keep ticking
+            (Some(target_id), Some(pending_id)) if target_id == pending_id => {}
+            // Entered a new candidate window: cancel any old timer and arm a fresh 100 ms timer
+            (Some(target_id), _) => {
+                self.cancel_ffm_hover();
+                if let Ok(token) = self.loop_handle.insert_source(
+                    smithay::reexports::calloop::timer::Timer::from_duration(
+                        std::time::Duration::from_millis(200),
+                    ),
+                    move |_, _, state| {
+                        state.commit_ffm_hover(target_id);
+                        smithay::reexports::calloop::timer::TimeoutAction::Drop
+                    },
+                ) {
+                    self.ffm_hover = Some((target_id, token));
+                }
+            }
+            // Moved onto the already-focused window, desktop, panel, or popup: cancel pending timer
+            (None, Some(_)) => self.cancel_ffm_hover(),
+            (None, None) => {}
+        }
+        // ------------------------------------------------
+
         if under.is_some() {
             // Clear compositor-owned border cursor before entering a client surface; if the client
             // sets its own cursor on enter, SeatHandler::cursor_image applies it immediately.
@@ -1836,6 +2096,7 @@ impl FeatherCompositor {
                     return;
                 }
                 if self.space_layout_resize_drag(win_id, dx, dy, edges) {
+                    // self.shell.notify("Drag resizing (layout)", format!("{win_id}"));
                     return;
                 }
                 let r=self.monitor_at(pos.x,pos.y);let top=r.y+if r.x==0&&r.y==0{TOP_BAR_HEIGHT}else{0};
@@ -1930,7 +2191,7 @@ impl FeatherCompositor {
         });
     }
 
-    pub(crate) fn on_pointer_button(&mut self, button: u32, btn_state: ButtonState, time: u32) {
+    pub(crate) fn on_pointer_button(&mut self, button: u32, btn_state: ButtonState, time: InputTime) {
         if btn_state == ButtonState::Pressed {
             // Super+щелчок и Super+перетаскивание — не тап
             self.super_tap.spoil();
@@ -2062,6 +2323,15 @@ impl FeatherCompositor {
                 }
             }
             let was_dragging = drag.is_some();
+            let target_win = match drag {
+                Some(DragOperation::MoveWindow { win_id, .. }) |
+                Some(DragOperation::ResizeWindow { win_id, .. }) => {
+                    self.windows.iter().find(|w| w.id == win_id && !w.pip && !w.is_dialog())
+                }
+                _ => None
+            };
+            if target_win.is_none() {} // do not save session for pip/dialog
+            else
             if was_dragging {
                 self.window_memory_changed();
             }
@@ -2543,7 +2813,7 @@ impl FeatherCompositor {
             &MotionEvent {
                 location: pos,
                 serial: SERIAL_COUNTER.next_serial(),
-                time: self.start_time.elapsed().as_millis() as u32,
+                time: self.start_time_ms(),
             },
         );
         pointer.frame(self);
@@ -2559,6 +2829,7 @@ impl FeatherCompositor {
         self.cancel_key_repeat();
         self.system_settings.shortcut_capture = None;
         let time = self.start_time.elapsed().as_millis() as u32;
+        let time = InputTime::from_millis(time);
         let pointer = self.pointer.clone();
         let client_held: Vec<u32> = self
             .pressed_buttons
@@ -2755,7 +3026,7 @@ impl FeatherCompositor {
         let vertical_amount = event
             .amount(Axis::Vertical)
             .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.0);
-        let mut frame = AxisFrame::new(Event::time_msec(&event)).source(source);
+        let mut frame = AxisFrame::new(Event::time(&event)).source(source);
         if horizontal_amount != 0.0 {
             frame = frame.value(Axis::Horizontal, horizontal_amount);
             if let Some(v120) = event.amount_v120(Axis::Horizontal) {

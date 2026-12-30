@@ -135,6 +135,7 @@ struct Slide {
     /// +1 when the new desktop is to the right
     dir: f64,
     width: f64,
+    height: f64,
 }
 
 /// Mission Control: 0 = windows where they are, 1 = spread into their overview rectangles
@@ -305,13 +306,13 @@ impl Animations {
         self.scratch.as_ref().map_or(if self.scratch_open { 1.0 } else { 0.0 }, |s| s.value)
     }
 
-    pub fn slide_spaces(&mut self, from: u32, to: u32, width: f64) {
+    pub fn slide_spaces(&mut self, from: u32, to: u32, width: f64, height: f64) {
         if self.disabled || from == to {
             self.slide = None;
             return;
         }
         let dir = if to > from { 1.0 } else { -1.0 };
-        self.slide = Some(Slide { spring: Spring::new(0.0, 1.0), fresh: true, from, to, dir, width });
+        self.slide = Some(Slide { spring: Spring::new(0.0, 1.0), fresh: true, from, to, dir, width, height });
     }
 
     pub fn scroll_tape(&mut self, space: u32, delta: f64) {
@@ -518,9 +519,17 @@ impl Animations {
         if let Some(s) = self.slide.as_ref().filter(|_| !w.pip) {
             let p = s.spring.value;
             if w.space == s.from {
+                if s.height > 0. {
+                    visual.offset.1 -= s.dir * p * s.height;
+                } else {
                 visual.offset.0 -= s.dir * p * s.width;
+                }
             } else if w.space == s.to {
+                if s.height > 0. {
+                    visual.offset.1 += s.dir * (1.0 - p) * s.height;
+                } else {
                 visual.offset.0 += s.dir * (1.0 - p) * s.width;
+                }
             }
         }
         if w.pip && w.pip_ghost && !self.super_held {

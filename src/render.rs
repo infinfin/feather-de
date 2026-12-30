@@ -300,7 +300,7 @@ pub(crate) fn take_presentation_feedback(
                 &s,
                 &mut feedback,
                 |_, _| Some(output.clone()),
-                |s, _| surface_presentation_feedback_flags_from_states(s, states),
+                |s, _| surface_presentation_feedback_flags_from_states(s, None, states), // todo2 namespace
             );
         }
     }
@@ -593,6 +593,7 @@ fn window_opaque_rects(
         return Vec::new();
     }
     let round = !win.maximized && !win.fullscreen && (win.has_titlebar() || !win.client_shadow);
+    // let round = !win.maximized && !win.fullscreen;
     if win.is_builtin() {
         return clip_opaque_rounded_corners(
             vec![win.frame_rect()],
@@ -1540,6 +1541,8 @@ pub(crate) fn push_window(
         let round = !win.maximized
             && !win.fullscreen
             && (win.has_titlebar() || !win.client_shadow);
+        // also check window_opaque_rects() and draws_shadow()
+        // let round = !win.maximized && !win.fullscreen;
         let upscaled_x11 = win.maximized && !win.fullscreen && crate::xwayland::is_xwayland_surface(surface);
         let clip = (rounded.is_some() && (round || upscaled_x11)).then(|| {
             let (cx, cy) = win.client_origin();
@@ -1555,6 +1558,7 @@ pub(crate) fn push_window(
                 geo,
                 radius: if round { crate::theme::WINDOW_CORNER_RADIUS * scale as f32 } else { 0.0 },
                 all_corners: !win.has_titlebar(),
+                // all_corners: true,
             }
         });
         push_window_surfaces(
@@ -1810,7 +1814,7 @@ impl FeatherCompositor {
                 settings: &self.system_settings,
                 first_run: &self.first_run,
                 shortcuts_guide: &self.shortcuts_guide,
-                settings_context: crate::system_settings::Context {power:self.power.preferences,power_ready:self.power.ready,system:self.system_preferences.clone(),pointer:self.pointer_config.clone(),pointer_managed:self.pointer_managed,keyboard:&self.keyboard_config,active:self.active_layout_index,animations:self.animations.enabled(),dock_zoom:self.shell.dock_zoom_enabled,restore_session:self.restore_session,battery:self.shell.battery,clipboard_history:self.clip_history.enabled,scale:self.scale_factor,xwayland_hidpi:self.xwayland_hidpi,display_name:&self.display_name,monitors:self.monitors.iter().map(|m|m.info.clone()).collect(),modes:&self.display_modes,current:crate::system_settings::Mode{width:self.phys_w,height:self.phys_h,refresh:self.refresh_mhz},direct:self.backend.is_drm(),wallpaper:self.shell.theme,wallpaper_image:self.shell.wallpaper_image.as_ref(),wallpaper_prefs:self.shell.wallpaper_prefs,wallpaper_preview:self.shell.wallpaper_preview.clone(),dnd:self.shell.dnd_active(),dnd_schedule:self.shell.dnd_schedule,notify_sounds:self.shell.notify_sounds,dnd_urgent:self.shell.dnd_urgent,sounds:self.sound_preferences,audio:self.shell.cc.audio.clone(),wifi:self.shell.cc.wifi.clone(),bluetooth:self.shell.cc.bluetooth.clone(),hot_corners:self.hot_corners.actions,night:self.night.prefs,night_active:self.night.active(),notify_apps:&self.shell.notify_apps,screen_capture_policy:self.screen_capture_policy,screen_capture_cursor:self.screen_capture_cursor,screen_capture_apps:&self.screen_capture_apps,sticky_keys:self.sticky_keys},
+                settings_context: crate::system_settings::Context {als_lux:self.auto_brightness.last_als_lux,power:self.power.preferences,power_ready:self.power.ready,system:self.system_preferences.clone(),pointer:self.pointer_config.clone(),pointer_managed:self.pointer_managed,keyboard:&self.keyboard_config,active:self.active_layout_index,animations:self.animations.enabled(),dock_zoom:self.shell.dock_zoom_enabled,restore_session:self.restore_session,battery:self.shell.battery,clipboard_history:self.clip_history.enabled,scale:self.scale_factor,xwayland_hidpi:self.xwayland_hidpi,display_name:&self.display_name,monitors:self.monitors.iter().map(|m|m.info.clone()).collect(),modes:&self.display_modes,current:crate::system_settings::Mode{width:self.phys_w,height:self.phys_h,refresh:self.refresh_mhz},direct:self.backend.is_drm(),wallpaper:self.shell.theme,wallpaper_image:self.shell.wallpaper_image.as_ref(),wallpaper_prefs:self.shell.wallpaper_prefs,wallpaper_preview:self.shell.wallpaper_preview.clone(),dnd:self.shell.dnd_active(),dnd_schedule:self.shell.dnd_schedule,notify_sounds:self.shell.notify_sounds,dnd_urgent:self.shell.dnd_urgent,sounds:self.sound_preferences,audio:self.shell.cc.audio.clone(),wifi:self.shell.cc.wifi.clone(),bluetooth:self.shell.cc.bluetooth.clone(),hot_corners:self.hot_corners.actions,night:self.night.prefs,night_active:self.night.active(),notify_apps:&self.shell.notify_apps,screen_capture_policy:self.screen_capture_policy,screen_capture_cursor:self.screen_capture_cursor,screen_capture_apps:&self.screen_capture_apps,sticky_keys:self.sticky_keys},
                 notes_text: &self.notes_buffer,
                 rss_mb: self.shell.last_rss_mb,
                 window_count: visible_count,
@@ -2273,6 +2277,65 @@ impl FeatherCompositor {
                                 let _ = e.sync.wait();
                             }
                         }
+
+                        let mut dma_sampled = false;
+                        if !(self.lock.active || self.phys_w <= 0 || self.phys_h <= 0)
+                            && self.auto_brightness.should_sample_now() {
+                            // PrimaryPlaneElement::Element(_): Direct scanout bypassed the swapchain
+                            if let PrimaryPlaneElement::Swapchain(e) = &r.primary_element {
+                                // Zero re-rendering: bind the already-composited Dmabuf and blit to 32x32
+
+                                use smithay::backend::allocator::dmabuf::AsDmabuf;
+                                use smithay::backend::allocator::Fourcc;
+                                use smithay::backend::renderer::gles::GlesTexture;
+                                use smithay::backend::renderer::{Bind, Blit, ExportMem, Offscreen, TextureFilter};
+                                use smithay::utils::Rectangle;
+                                use crate::auto_brightness::SAMPLE_WIDTH;
+
+                                if let Ok(mut dmabuf) = e.buffer().export() {
+                                    let (sw, sh) = (self.phys_w, self.phys_h);
+                                    let scale = SAMPLE_WIDTH as f64 / self.phys_w as f64;
+                                    let size = ((self.phys_w as f64 * scale) as i32, (self.phys_h as f64 * scale) as i32);
+
+                                    let mapping = (|| {
+                                        let renderer = &mut d.renderer;
+                                        let src_fb = renderer.bind(&mut dmabuf).ok()?;
+                                        let mut dst_tex: GlesTexture = renderer
+                                            .create_buffer(Fourcc::Abgr8888, size.into())
+                                            .ok()?;
+                                        let mut dst_fb = renderer.bind(&mut dst_tex).ok()?;
+
+                                        let src_rect = Rectangle::<i32, Physical>::from_size((sw, sh).into());
+                                        let dst_rect = Rectangle::<i32, Physical>::from_size(size.into());
+                                        let _ = renderer.blit(&src_fb, &mut dst_fb, src_rect, dst_rect, TextureFilter::Linear).ok()?;
+
+                                        let read_rect = Rectangle::<i32, smithay::utils::Buffer>::from_size(size.into());
+                                        renderer.copy_framebuffer(&dst_fb, read_rect, Fourcc::Abgr8888).ok()
+                                    })();
+
+                                    if true {
+                                        self.auto_brightness.on_screen_mapping(mapping, size, &self.loop_handle);
+                                    } else if let Some(mapping) = mapping && let Ok(pixels) = d.renderer.map_texture(&mapping) {
+                                        use std::time::{SystemTime, UNIX_EPOCH};
+                                        let ms = SystemTime::now()
+                                            .duration_since(UNIX_EPOCH)
+                                            .expect("Time went backwards")
+                                            .as_millis() % 100;
+                                        if ms < 5 {
+                                            if let Some(png) = crate::screenshot::to_image(pixels.to_vec(), size.0 as u32, size.1 as u32, false, 0.0, crate::screenshot::Format::Png) {
+                                                let _ = std::fs::write(format!("/tmp/luma{}.png", ms), png);
+                                            }
+                                        }
+                                    }
+
+                                    dma_sampled = true;
+                                }
+                            }
+                        }
+                        if !dma_sampled {
+                            self.auto_brightness.on_screen_damaged(&self.loop_handle);
+                        }
+
                         let scanned_out = matches!(r.primary_element, PrimaryPlaneElement::Element(_));
                         Some((r.states, scanned_out))
                     }

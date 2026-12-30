@@ -22,6 +22,11 @@ impl Default for Spaces {
 /// Where a step of `delta` leads and how many desktops there are then; None stays put
 pub fn step(s: Spaces, delta: i32, current_has_windows: bool) -> Option<Spaces> {
     let target = s.current as i64 + delta as i64;
+    if target < 0 {
+        return Some(Spaces { current: s.count - 1, count: s.count });
+    } else if target == s.count as i64 && s.current == s.count - 1 && !current_has_windows {
+        return Some(Spaces { current: 0, count: s.count });
+    }
     if target < 0 || delta == 0 {
         return None;
     }
@@ -105,7 +110,7 @@ impl FeatherCompositor {
         });
         self.apply_space_visibility();
         self.space_layout_sync();
-        self.animations.slide_spaces(from, target, self.shell.screen_w as f64);
+        self.animations.slide_spaces(from, target, self.shell.screen_w as f64, self.shell.screen_h as f64);
         self.shell.close_menus();
         self.unfocus_desktop();
         self.dock_model_dirty = true;
@@ -144,6 +149,7 @@ impl FeatherCompositor {
             }
         }
         self.switch_space(next.current);
+        if carried { self.window_memory_changed(); }
         carried
     }
 

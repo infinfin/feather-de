@@ -342,7 +342,7 @@ impl Default for Pointer {
         }
     }
 }
-pub const CURSOR_SIZES: [u32; 4] = [24, 32, 48, 64];
+pub const CURSOR_SIZES: [u32; 5] = [24, 28, 32, 48, 64];
 /// A theme name is one directory name under an icons directory.
 pub fn valid_theme(name: &str) -> bool {
     !name.is_empty() && name.len() <= 128 && name != "." && name != ".." && !name.contains(['/', '\0', '\n'])
@@ -1418,7 +1418,7 @@ mod tests {
 
 impl crate::FeatherCompositor {
     /// Mouse/touchpad settings for one libinput device (System Settings → Мышь и трекпад).
-    pub fn configure_input_device(&self, device: &mut smithay::reexports::input::Device) {
+    pub fn configure_input_device(&mut self, device: &mut smithay::reexports::input::Device) {
         let p = &self.pointer_config;
         let touchpad = device.config_tap_finger_count() > 0;
         if touchpad {
@@ -1427,6 +1427,40 @@ impl crate::FeatherCompositor {
         if device.config_scroll_has_natural_scroll() {
             let _ = device.config_scroll_set_natural_scroll_enabled(if touchpad { p.natural_touchpad } else { p.natural_mouse });
         }
+        if device.config_accel_is_available() {
+            if let Some(cfg) = smithay::reexports::input::AccelConfig::new(
+                smithay::reexports::input::AccelProfile::Custom
+            ) {
+                let dpi = if touchpad {
+                    1000
+                } else {
+                    mouse_dpi(device)
+                };
+                /*
+                // step: X-axis increment in device units/ms
+                // points: Y-axis output pointer speeds (up to 64 values)
+                let step = 0.5;
+                let points = [0.0, 0.25, 0.75, 1.5, 2.5];
+                let _ = accel_config.set_points(AccelType::Motion, step, &points);
+                 */
+                // speed: -1.0 (slowest) to 1.0 (fastest); 0.0 matches macOS default step
+                let res = if touchpad {
+                    cfg.set_points(smithay::reexports::input::AccelType::Motion, MACOS_TRACKPAD_STEP, &MACOS_TRACKPAD_POINTS)
+                } else {
+                    let (step, points) = build_accel_points(dpi, p.speed, touchpad);
+                    cfg.set_points(smithay::reexports::input::AccelType::Motion, step, &points)
+                };
+                if res.is_ok()
+                    && device.config_accel_apply(cfg).is_ok()
+                {
+                    self.shell.notify(format!("Custom pointer accel: {} {}", p.speed, touchpad), "");
+                } else {
+                    let _ = device.config_accel_set_speed(p.speed);
+                }
+            } else {
+                let _ = device.config_accel_set_speed(p.speed);
+            }
+        } else
         if device.config_accel_is_available() {
             let _ = device.config_accel_set_speed(p.speed);
         }
@@ -1454,4 +1488,132 @@ impl crate::FeatherCompositor {
         }
         self.needs_redraw = true;
     }
+}
+
+// Parse udev MOUSE_DPI (e.g., "*1000@125 2000@125" -> 1000)
+pub fn mouse_dpi(device: &mut smithay::reexports::input::Device) -> u32 {
+    unsafe { device.udev_device() }
+        .and_then(|u| {
+            let prop = u.property_value("MOUSE_DPI")?.to_str()?;
+            let parts: Vec<&str> = prop.split_whitespace().collect();
+            let raw = parts
+                .iter()
+                .find_map(|s| s.strip_prefix('*'))
+                .or_else(|| parts.first().copied())?;
+            raw.split('@').next()?.parse::<u32>().ok()
+        })
+        .unwrap_or(1000)
+}
+
+#[derive(Clone, Copy)]
+struct Curve {
+    idx: f64,
+    lin: f64,
+    par: f64,
+    cub: f64,
+    t_lin: f64,
+    t_root: f64,
+}
+
+// https://github.com/LingmoOS/aurora/blob/main/src/input/pointer_acceleration.cpp
+// 10 entries from Apple's HIDAccelCurves (index 0.0 to 3.0; default step is index 3 -> 0.6875)
+const MOUSE_CURVES: [Curve; 10] = [
+    Curve { idx: 0.0,    lin: 1.00, par: 0.00, cub: 0.00, t_lin: 8.0, t_root: 0.0  },
+    Curve { idx: 0.125,  lin: 0.92, par: 0.40, cub: 0.08, t_lin: 8.2, t_root: 19.0 },
+    Curve { idx: 0.5,    lin: 0.93, par: 0.55, cub: 0.10, t_lin: 8.3, t_root: 18.0 },
+    Curve { idx: 0.6875, lin: 0.94, par: 0.71, cub: 0.12, t_lin: 8.4, t_root: 17.0 },
+    Curve { idx: 0.875,  lin: 0.95, par: 0.88, cub: 0.15, t_lin: 8.5, t_root: 16.0 },
+    Curve { idx: 1.0,    lin: 0.96, par: 1.06, cub: 0.18, t_lin: 8.6, t_root: 15.0 },
+    Curve { idx: 1.5,    lin: 0.97, par: 1.25, cub: 0.22, t_lin: 8.7, t_root: 14.0 },
+    Curve { idx: 2.0,    lin: 0.98, par: 1.45, cub: 0.27, t_lin: 8.8, t_root: 13.0 },
+    Curve { idx: 2.5,    lin: 0.99, par: 1.66, cub: 0.33, t_lin: 8.9, t_root: 12.0 },
+    Curve { idx: 3.0,    lin: 1.00, par: 1.88, cub: 0.40, t_lin: 9.0, t_root: 12.0 },
+];
+
+// Gentler trackpad table modeled after Apple TrackpadAccelCurves:
+// Lower low-speed linear gain for precision, softer cubic ramp, and earlier linear tangent clamp.
+/*
+https://github.com/davefano/omarchy-trackpad-plus
+https://github.com/davefano/omarchy-trackpad-plus/blob/main/tools/macos/README.md
+https://github.com/iam4x/omarchy-macbookpro-m1-trackpad
+https://github.com/ReneXiong/macos-trackpad-libinput
+ */
+const TRACKPAD_CURVES: [Curve; 10] = [
+    Curve { idx: 0.0,    lin: 0.55, par: 0.00, cub: 0.00, t_lin: 5.0, t_root: 0.0  },
+    Curve { idx: 0.125,  lin: 0.56, par: 0.22, cub: 0.03, t_lin: 5.2, t_root: 15.0 },
+    Curve { idx: 0.5,    lin: 0.58, par: 0.30, cub: 0.04, t_lin: 5.4, t_root: 14.5 },
+    Curve { idx: 0.6875, lin: 0.60, par: 0.38, cub: 0.05, t_lin: 5.5, t_root: 14.0 },
+    Curve { idx: 0.875,  lin: 0.63, par: 0.47, cub: 0.06, t_lin: 5.6, t_root: 13.5 },
+    Curve { idx: 1.0,    lin: 0.66, par: 0.56, cub: 0.08, t_lin: 5.8, t_root: 13.0 },
+    Curve { idx: 1.5,    lin: 0.69, par: 0.66, cub: 0.10, t_lin: 5.9, t_root: 12.5 },
+    Curve { idx: 2.0,    lin: 0.72, par: 0.77, cub: 0.12, t_lin: 6.0, t_root: 12.0 },
+    Curve { idx: 2.5,    lin: 0.75, par: 0.88, cub: 0.15, t_lin: 6.1, t_root: 11.5 },
+    Curve { idx: 3.0,    lin: 0.78, par: 1.00, cub: 0.18, t_lin: 6.2, t_root: 11.0 },
+];
+
+pub const MACOS_TRACKPAD_STEP: f64 = 0.125;
+
+pub const MACOS_TRACKPAD_POINTS: [f64; 64] = [
+    0.0000, 0.0082, 0.0257, 0.0502, 0.0806, 0.1165, 0.1574, 0.2030,
+    0.2531, 0.3074, 0.3657, 0.4280, 0.4941, 0.5639, 0.6372, 0.7141,
+    0.7943, 0.8768, 0.9594, 1.0419, 1.1245, 1.2071, 1.2897, 1.3722,
+    1.4548, 1.5374, 1.6199, 1.7025, 1.7851, 1.8677, 1.9502, 2.0328,
+    2.1154, 2.1980, 2.2805, 2.3631, 2.4457, 2.5282, 2.6108, 2.6934,
+    2.7760, 2.8585, 2.9411, 3.0237, 3.1062, 3.1888, 3.2714, 3.3540,
+    3.4365, 3.5191, 3.6017, 3.6842, 3.7668, 3.8494, 3.9320, 4.0145,
+    4.0971, 4.1797, 4.2616, 4.3426, 4.4226, 4.5016, 4.5798, 4.6571,
+];
+
+fn eval_curve(c: &Curve, x: f64) -> f64 {
+    let poly = |v: f64| c.lin * v + (c.par * v).powi(2) + (c.cub * v).powi(3);
+    if x <= c.t_lin {
+        return poly(x);
+    }
+    let m = c.lin + 2.0 * c.t_lin * c.par.powi(2) + 3.0 * c.t_lin.powi(2) * c.cub.powi(3);
+    let b = poly(c.t_lin) - m * c.t_lin;
+    if c.t_root <= 0.0 || x <= c.t_root {
+        return m * x + b;
+    }
+    let meet = m * c.t_root + b;
+    let rm = 2.0 * meet * m;
+    (rm * x + (meet * meet - rm * c.t_root)).sqrt()
+}
+
+pub fn build_accel_points(dpi: u32, speed: f64, touchpad: bool) -> (f64, Vec<f64>) {
+    let CURVES = if touchpad { &TRACKPAD_CURVES } else { &MOUSE_CURVES };
+    let dpi = if dpi > 0 { dpi as f64 } else { 1000.0 };
+    let s = speed.clamp(-1.0, 1.0);
+    let step_pos = if s < 0.0 { 3.0 * (1.0 + s) } else { 3.0 + s * 6.0 };
+    let i = (step_pos.floor() as usize).min(8);
+    let t = step_pos - i as f64;
+    let target = CURVES[i].idx + (CURVES[i + 1].idx - CURVES[i].idx) * t;
+
+    let lo = CURVES.iter().rposition(|c| c.idx <= target).unwrap_or(0);
+    let c = if lo >= 9 || CURVES[lo].idx >= target {
+        CURVES[lo]
+    } else {
+        let (a, b) = (&CURVES[lo], &CURVES[lo + 1]);
+        let f = (target - a.idx) / (b.idx - a.idx);
+        let lerp = |u: f64, v: f64| u + (v - u) * f;
+        Curve {
+            idx: target,
+            lin: lerp(a.lin, b.lin),
+            par: lerp(a.par, b.par),
+            cub: lerp(a.cub, b.cub),
+            t_lin: lerp(a.t_lin, b.t_lin),
+            t_root: lerp(a.t_root, b.t_root),
+        }
+    };
+
+    // Scale constants: 1000 ref DPI / 125 Hz, 67 Hz frame rate, 400 table DPI, 96 screen DPI
+    let in_scale = (1000.0 / 125.0) * (67.0 / 400.0);
+    let out_scale = (125.0 * 96.0) / 67.0;
+    let step = 16.0 * dpi / 1000.0 / 63.0;
+    let pts = (0..64)
+        .map(|k| {
+            let ips = 16.0 * k as f64 / 63.0;
+            (out_scale * eval_curve(&c, ips * in_scale)) / 1000.0
+        })
+        .collect();
+    (step, pts)
 }

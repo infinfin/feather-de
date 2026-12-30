@@ -829,6 +829,11 @@ pub fn spawn_wayland_app_with_token(
         .env("GTK_USE_PORTAL", "1")
         .env("PLASMA_INTEGRATION_USE_PORTAL", "1")
         .env("QT_QPA_PLATFORMTHEME", std::env::var("QT_QPA_PLATFORMTHEME").unwrap_or_else(|_|"xdgdesktopportal".into()))
+        .env("QT_SCALE_FACTOR", std::env::var("QT_SCALE_FACTOR").unwrap_or_else(|_| format!("{}", 1)))
+        // see cosmic-session/start-cosmic
+        .env("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
+        .env("QT_ENABLE_HIGHDPI_SCALING", "1")
+        .env("_JAVA_AWT_WM_NONREPARENTING", "1")
         .env("MOZ_ENABLE_WAYLAND", "1")
         .env("ELECTRON_OZONE_PLATFORM_HINT", "auto")
         .env("WEBKIT_DISABLE_DMABUF_RENDERER", "1")

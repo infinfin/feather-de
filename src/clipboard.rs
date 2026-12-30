@@ -185,6 +185,7 @@ impl FeatherCompositor {
         // Evdev codes: Ctrl, Shift, V
         let keys: &[u32] = if pastes_with_shift(&win.app_id) { &[29, 42, 47] } else { &[29, 47] };
         let time = self.start_time.elapsed().as_millis() as u32;
+        let time = smithay::backend::input::InputTime::from_millis(time);
         self.automation_keys(keys, time);
     }
 

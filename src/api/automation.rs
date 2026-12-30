@@ -119,6 +119,7 @@ impl FeatherCompositor {
             return Err(unavailable("Окно уже получает ввод. Снова осмотрите окно."));
         }
         let time = self.start_time.elapsed().as_millis() as u32;
+        let time = smithay::backend::input::InputTime::from_millis(time);
         match input {
             Input::Click { x, y, button, count } => {
                 self.automation_pointer(&view, x, y, time)?;
@@ -153,7 +154,7 @@ impl FeatherCompositor {
         Ok(())
     }
 
-    fn automation_pointer(&mut self, view: &View, x: u32, y: u32, time: u32) -> Result<(), Error> {
+    fn automation_pointer(&mut self, view: &View, x: u32, y: u32, time: smithay::backend::input::InputTime) -> Result<(), Error> {
         if x >= 1000 || y >= 1000 {
             return Err(Error::InvalidArgs("Координаты на снимке должны быть от 0 до 999".into()));
         }
@@ -180,7 +181,7 @@ impl FeatherCompositor {
         Ok(())
     }
 
-    pub(crate) fn automation_keys(&mut self, keys: &[u32], time: u32) {
+    pub(crate) fn automation_keys(&mut self, keys: &[u32], time: smithay::backend::input::InputTime) {
         let keyboard = self.keyboard.clone();
         for (state, codes) in [(KeyState::Pressed, keys.to_vec()), (KeyState::Released, keys.iter().rev().copied().collect())] {
             for code in codes {

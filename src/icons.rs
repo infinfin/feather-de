@@ -482,6 +482,9 @@ impl IconLoader {
                     themes.push(t.to_string());
                 }
             }
+            if !themes.iter().any(|x| x == "MacTahoe") {
+                themes.push("MacTahoe".to_string());
+            }
             let mut dirs = Vec::new();
             let mut tray = Vec::new();
             for t in &themes {

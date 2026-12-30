@@ -41,6 +41,10 @@ impl Preferences {
         }
     }
 }
+/*
+To make power.rs respect logind inhibitors from your portal (and other apps),
+update src/power.rs so the logind background worker watches BlockInhibited and notifies the compositor thread
+ */
 pub struct Power {
     pub preferences: Preferences,
     pub blanked: bool,
@@ -51,8 +55,10 @@ pub struct Power {
     last_activity: Instant,
     suspended: bool,
     pub timer: Option<RegistrationToken>,
-    inhibitors: Vec<WlSurface>,
+    // inhibitors: Vec<WlSurface>,
+    inhibitors: std::collections::HashSet<WlSurface>,
     inhibited: bool,
+    external_inhibited: bool,
     bus: Option<async_channel::Sender<Command>>,
 }
 impl Power {
@@ -67,8 +73,10 @@ impl Power {
             last_activity: Instant::now(),
             suspended: false,
             timer: None,
-            inhibitors: Vec::new(),
+            // inhibitors: Vec::new(),
+            inhibitors: Default::default(),
             inhibited: false,
+            external_inhibited: false,
             bus: None,
         }
     }
@@ -107,6 +115,7 @@ enum Event {
     Ready,
     Lock,
     Sleep(bool),
+    Inhibited(bool),
     Error(String),
 }
 
@@ -117,20 +126,36 @@ impl IdleNotifierHandler for FeatherCompositor {
 }
 impl IdleInhibitHandler for FeatherCompositor {
     fn inhibit(&mut self, surface: WlSurface) {
-        self.power.inhibitors.push(surface);
+        // self.notify_inhibit(&surface, true);
+        self.power.inhibitors.insert(surface);
+        // self.power.inhibitors.push(surface);
         self.sync_idle_inhibit();
     }
     fn uninhibit(&mut self, surface: WlSurface) {
-        if let Some(i) = self.power.inhibitors.iter().position(|s| s == &surface) {
-            self.power.inhibitors.remove(i);
-        }
+        // self.notify_inhibit(&surface, false);
+        self.power.inhibitors.remove(&surface);
+        // if let Some(i) = self.power.inhibitors.iter().position(|s| s == &surface) {
+        //     self.power.inhibitors.remove(i);
+        // }
         self.sync_idle_inhibit();
     }
 }
-smithay::delegate_idle_notify!(FeatherCompositor);
-smithay::delegate_idle_inhibit!(FeatherCompositor);
+// smithay::delegate_idle_notify!(FeatherCompositor);
+// smithay::delegate_idle_inhibit!(FeatherCompositor);
 
 impl FeatherCompositor {
+    fn notify_inhibit(&mut self, surface: &WlSurface, inhibit: bool) {
+        let mut root = surface.clone();
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+            root = parent;
+        }
+        if let Some(w) = self.windows.iter()
+            .find(|w| w.is_visible() && w.wl_surface() == Some(&root)) {
+            self.shell.notify(format!("inhibit: {inhibit} {}", w.app_id), "");
+        } else {
+            self.shell.notify(format!("inhibit: {inhibit} (unknown window)"), "");
+        }
+    }
     pub fn sync_idle_inhibit(&mut self) {
         self.power
             .inhibitors
@@ -147,6 +172,11 @@ impl FeatherCompositor {
                         .iter()
                         .any(|w| w.is_visible() && w.wl_surface() == Some(&root))
                 });
+        let inhibited = if !inhibited {
+            !self.lock.active && self.power.external_inhibited
+        } else {
+            inhibited
+        };
         self.idle_notifier.set_is_inhibited(inhibited);
         if self.power.inhibited != inhibited {
             self.power.inhibited = inhibited;
@@ -193,6 +223,7 @@ impl FeatherCompositor {
         if self.power.inhibited {
             return;
         }
+        // Inactive VT/Session: If running on a DRM backend (hardware display) and the TTY/session isn't active (e.g., switched to another virtual terminal), it pauses idle tracking.
         if matches!(&self.backend, crate::backend::Backend::Drm(d) if !d.active) {
             return;
         }
@@ -338,10 +369,16 @@ impl FeatherCompositor {
                                 st.needs_redraw = true;
                             }
                         }
+                        Event::Inhibited(inhibited) => {
+                            st.power.external_inhibited = inhibited;
+                            st.sync_idle_inhibit();
+                        }
                         Event::Error(e) => {
                             tracing::warn!("Энергосбережение: {e}");
                             let was_ready = st.power.ready;
                             st.power.ready = false;
+                            st.power.external_inhibited = false;
+                            st.sync_idle_inhibit();
                             if was_ready {
                                 st.lock_sleep_barrier();
                             }
@@ -481,6 +518,10 @@ async fn logind_connected(
     .await?;
     let mut sleep = manager.receive_signal("PrepareForSleep").await?;
     let mut lock = session.receive_signal("Lock").await?;
+    // org.freedesktop.login1.Manager exposes a BlockInhibited property (a colon-separated string like "sleep:idle")
+    // and emits PropertiesChanged whenever inhibitors are acquired or dropped.
+    // Subscribe to that property stream in logind_connected():
+    let mut block_inhibited = manager.receive_property_changed::<String>("BlockInhibited").await;
     let mut inhibitor: Option<OwnedFd> = Some(
         manager
             .call(
@@ -491,17 +532,23 @@ async fn logind_connected(
     );
     let mut sleeping = false;
     events.send(Event::Ready)?;
-    enum Next {
+    enum Next<'a> {
         Command(Result<Command, async_channel::RecvError>),
         Sleep(Option<zbus::Message>),
         Lock(Option<zbus::Message>),
+        BlockInhibited(Option<zbus::proxy::PropertyChanged<'a, String>>),
     }
     loop {
         let next = future::race(
             async { Next::Command(commands.recv().await) },
-            future::race(async { Next::Sleep(sleep.next().await) }, async {
-                Next::Lock(lock.next().await)
-            }),
+            future::race(
+                async { Next::Sleep(sleep.next().await) },
+                // async { Next::Lock(lock.next().await) }
+                future::race(
+                    async { Next::Lock(lock.next().await) },
+                    async { Next::BlockInhibited(block_inhibited.next().await) },
+                ),
+            ),
         )
         .await;
         match next {
@@ -529,6 +576,14 @@ async fn logind_connected(
                         Ok(fd) => inhibitor = Some(fd),
                         Err(e) => tracing::warn!("Не удалось обновить sleep-ингибитор logind: {e}"),
                     }
+                }
+            }
+            Next::BlockInhibited(Some(prop)) => {
+                if let Ok(what) = prop.get().await {
+                    let active = what
+                        .split(':')
+                        .any(|w| matches!(w, "sleep" | "idle"));
+                    events.send(Event::Inhibited(active))?;
                 }
             }
             Next::Command(Ok(Command::Protected)) => {
@@ -611,15 +666,21 @@ mod tests {
     #[derive(Default)]
     struct Observed {
         peers: std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>,
+        block_inhibited: std::sync::Mutex<String>,
         locked: std::sync::atomic::AtomicBool,
         idle: std::sync::atomic::AtomicBool,
         suspends: std::sync::atomic::AtomicUsize,
         reboots: std::sync::atomic::AtomicUsize,
         poweroffs: std::sync::atomic::AtomicUsize,
     }
+    // todo "FakeManager test snippet" from google ai "Inhibit Sleep Zbus Implementation"
     struct FakeManager(std::sync::Arc<Observed>);
     #[zbus::interface(name = "org.freedesktop.login1.Manager")]
     impl FakeManager {
+        #[zbus(property, name = "BlockInhibited")]
+        fn block_inhibited(&self) -> String {
+            self.0.block_inhibited.lock().unwrap().clone()
+        }
         #[zbus(name = "GetSessionByPID")]
         fn get_session_by_pid(&self, _pid: u32) -> zbus::zvariant::OwnedObjectPath {
             "/org/freedesktop/login1/session/self".try_into().unwrap()

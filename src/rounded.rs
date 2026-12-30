@@ -242,6 +242,7 @@ impl RenderElement<GlesRenderer> for RoundedSurfaceElement {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
+        cache: Option<&smithay::utils::user_data::UserDataMap>, // todo2
     ) -> Result<(), GlesError> {
         // Outer GPU transforms change dst. Work in the original element's local coordinates
         // and apply its final scale to the clip too (translation cancels out).
@@ -273,7 +274,7 @@ impl RenderElement<GlesRenderer> for RoundedSurfaceElement {
                 Uniform::new("replace_alpha", self.replace_alpha),
             ],
         );
-        let res = self.inner.draw(frame, src, dst, damage, opaque_regions);
+        let res = self.inner.draw(frame, src, dst, damage, opaque_regions, None); // todo2 cache
         frame.clear_tex_program_override();
         res
     }

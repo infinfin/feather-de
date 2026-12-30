@@ -235,7 +235,7 @@ impl FeatherCompositor {
                                     &MotionEvent {
                                         location: target,
                                         serial: SERIAL_COUNTER.next_serial(),
-                                        time: self.start_time.elapsed().as_millis() as u32,
+                                        time: self.start_time_ms(),
                                     },
                                 );
                                 pointer.frame(self);
@@ -245,6 +245,7 @@ impl FeatherCompositor {
                 } else {
                     // A held game button must not keep the implicit grab after Alt+Tab/lock.
                     let time = self.start_time.elapsed().as_millis() as u32;
+                    let time = smithay::backend::input::InputTime::from_millis(time);
                     let held: Vec<_> = self
                         .pressed_buttons
                         .iter()
@@ -377,7 +378,9 @@ impl FeatherCompositor {
             &RelativeMotionEvent {
                 delta,
                 delta_unaccel: unaccel,
-                utime,
+                // https://github.com/Smithay/smithay/blob/v0.7.0/src/input/pointer/mod.rs#L951
+                // Timestamp in microseconds
+                time: smithay::backend::input::InputTime::from_micros(utime),
             },
         );
         // When unlocked, on_pointer_motion flushes both relative_motion and motion in a single
@@ -533,8 +536,8 @@ impl PointerConstraintsHandler for FeatherCompositor {
     }
 }
 
-smithay::delegate_relative_pointer!(FeatherCompositor);
-smithay::delegate_pointer_constraints!(FeatherCompositor);
+// smithay::delegate_relative_pointer!(FeatherCompositor);
+// smithay::delegate_pointer_constraints!(FeatherCompositor);
 
 #[cfg(test)]
 mod tests {

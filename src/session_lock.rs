@@ -1439,13 +1439,13 @@ impl FeatherCompositor {
             &smithay::input::pointer::MotionEvent {
                 location: self.pointer_location,
                 serial: smithay::utils::SERIAL_COUNTER.next_serial(),
-                time: self.start_time.elapsed().as_millis() as u32,
+                time: self.start_time_ms(),
             },
         );
         pointer.unset_grab(
             self,
             smithay::utils::SERIAL_COUNTER.next_serial(),
-            self.start_time.elapsed().as_millis() as u32,
+            self.start_time_ms(),
         );
         pointer.motion(
             self,
@@ -1453,7 +1453,7 @@ impl FeatherCompositor {
             &smithay::input::pointer::MotionEvent {
                 location: self.pointer_location,
                 serial: smithay::utils::SERIAL_COUNTER.next_serial(),
-                time: self.start_time.elapsed().as_millis() as u32,
+                time: self.start_time_ms(),
             },
         );
         pointer.frame(self);
@@ -1663,6 +1663,7 @@ impl SessionLockHandler for FeatherCompositor {
     }
 }
 
+/*
 // Smithay 0.7 calls unlock() even after posting InvalidUnlock. Gate requests before
 // delegation so a rejected/second lock object cannot unlock the accepted owner's lock.
 impl Dispatch<ExtSessionLockV1, SessionLockState> for FeatherCompositor {
@@ -1731,6 +1732,7 @@ impl Dispatch<ExtSessionLockManagerV1, ()> for FeatherCompositor {
 }
 
 smithay::reexports::wayland_server::delegate_dispatch!(FeatherCompositor:[ExtSessionLockSurfaceV1:ExtLockSurfaceUserData]=>SessionLockManagerState);
+ */
 
 #[cfg(test)]
 mod tests {

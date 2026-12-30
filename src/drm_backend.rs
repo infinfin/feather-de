@@ -55,7 +55,12 @@ pub type GbmDrmOutputManager = DrmOutputManager<
     FrameData,
     DrmDeviceFd,
 >;
-const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Xrgb8888];
+// const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Xrgb8888];
+const COLOR_FORMATS_8BIT: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Xrgb8888];
+const COLOR_FORMATS: [Fourcc; 4] = [
+    Fourcc::Xrgb2101010, Fourcc::Xbgr2101010,
+    // Fourcc::Argb2101010, Fourcc::Abgr2101010,
+    Fourcc::Argb8888, Fourcc::Xrgb8888];
 const MAX_HEADS: usize = 8;
 const MAX_CPU_COPY_RECTS: usize = 4;
 const OPEN_FLAGS: OFlags = OFlags::RDWR.union(OFlags::CLOEXEC).union(OFlags::NOCTTY).union(OFlags::NONBLOCK);
@@ -485,7 +490,8 @@ fn probe_dma_copy(
                 pixels,
                 PROBE_SIZE as usize,
                 PROBE_SIZE as usize,
-                fourcc == Fourcc::Argb8888,
+                // fourcc == Fourcc::Argb8888,
+                matches!(fourcc, Fourcc::Argb8888 | Fourcc::Argb2101010 | Fourcc::Abgr2101010),
             )
         });
 
@@ -943,7 +949,7 @@ impl DrmBackend {
                         gbm.clone(),
                         GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
                     ),
-                    GbmFramebufferExporter::new(gbm, None),
+                    GbmFramebufferExporter::new(gbm, None.into()),
                     None,
                     COLOR_FORMATS,
                     formats,
@@ -983,9 +989,9 @@ impl DrmBackend {
                     return Err(format!("EGL unavailable ({egl_err}) and primary has no linear render formats").into());
                 }
                 let mut primary_alloc = GbmAllocator::new(self.gbm.clone(), GbmBufferFlags::RENDERING);
-                let exporter = GbmFramebufferExporter::new(gbm, None);
+                let exporter = GbmFramebufferExporter::new(gbm, None.into());
                 let probe_bo = primary_alloc
-                    .create_buffer(64, 64, COLOR_FORMATS[0], &[Modifier::Linear])
+                    .create_buffer(64, 64, COLOR_FORMATS_8BIT[0], &[Modifier::Linear])
                     .map_err(|e| format!("probe primary linear bo: {e}"))?;
                 exporter
                     .add_framebuffer(&fd, ExportBuffer::Allocator(&probe_bo), false)
@@ -996,7 +1002,8 @@ impl DrmBackend {
                     primary_alloc,
                     exporter,
                     None,
-                    COLOR_FORMATS,
+                    // COLOR_FORMATS,
+                    COLOR_FORMATS_8BIT,
                     linear,
                 );
                 (
@@ -1143,6 +1150,7 @@ fn scan(
                     "DRM: initializing {name} on card {device:#x}, {}x{} @ {} mHz",
                     mode_info.width, mode_info.height, mode_info.refresh,
                 );
+                let mut manager = manager.lock();
                 manager.initialize_output::<_, OutputElement>(
                     crtc,
                     mode,
@@ -1257,7 +1265,7 @@ pub fn init(
             gbm.clone(),
             GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
         ),
-        GbmFramebufferExporter::new(gbm.clone(), render_node),
+        GbmFramebufferExporter::new(gbm.clone(), render_node.into()),
         Some(gbm.clone()),
         COLOR_FORMATS,
         formats,
@@ -1831,12 +1839,12 @@ impl FeatherCompositor {
                 tracing::warn!("libinput: не удалось возобновить");
             }
             // Disable old scanout before any new frame: never restore an unlocked framebuffer.
-            if let Err(err) = d.manager.activate(true) {
+            if let Err(err) = d.manager.lock().activate(true) {
                 tracing::warn!("DRM: не удалось активировать: {err}");
                 return;
             }
             for g in &mut d.extra {
-                if let Err(err) = g.manager.activate(true) {
+                if let Err(err) = g.manager.lock().activate(true) {
                     tracing::warn!("DRM {}: не удалось активировать: {err}", g.path.display());
                 }
             }

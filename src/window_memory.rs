@@ -38,6 +38,9 @@ pub struct Place {
 
 #[derive(Default)]
 pub struct WindowMemory {
+    pub orders: HashMap<String, usize>,
+    pub widths: HashMap<String, f32>,
+    pub focused: HashMap<String, bool>,
     places: HashMap<String, (u64, Place)>,
     /// Per-desktop layout modes (`Tile` / `Tape`) persisted across sessions
     pub space_modes: Vec<(u32, crate::space_layout::SpaceMode)>,
@@ -92,6 +95,19 @@ impl WindowMemory {
                         memory.reopen.push(id.to_string());
                     }
                 }
+                Some("space_data") => {
+                    let (Some(space), Some(focused), Some(wins)) = (fields.next(), fields.next(), fields.next()) else { continue };
+                    let Ok(space) = space.parse::<u32>() else { continue };
+                    for win in wins.split('|') {
+                        let mut fields = win.split(' ');
+                        let (Some(app_id), Some(order), Some(width)) = (fields.next(), fields.next(), fields.next()) else { continue };
+                        let Ok(order) = order.parse::<usize>() else { continue };
+                        let Ok(width) = width.parse::<f32>() else { continue };
+                        memory.orders.insert(app_id.to_string(), order);
+                        memory.widths.insert(app_id.to_string(), width);
+                        memory.focused.insert(app_id.to_string(), focused == app_id);
+                    }
+                }
                 Some("space_mode") => {
                     let (Some(s), Some(m)) = (fields.next(), fields.next()) else { continue };
                     let (Ok(space), Some(mode)) = (s.parse::<u32>(), crate::space_layout::SpaceMode::parse(m)) else { continue };
@@ -134,6 +150,7 @@ impl WindowMemory {
         }
         for (id, (_, p)) in rows {
             text.push_str(&format!(
+                // x y w h space maximized tile
                 "window\t{id}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 p.x, p.y, p.w, p.h, p.space, u8::from(p.maximized), p.tile.map_or("", tile_name), u8::from(p.scratch)
             ));
@@ -164,7 +181,8 @@ pub fn remembers(win: &ManagedWindow) -> bool {
         && !win.app_id.is_empty()
         && !win.is_builtin()
         && !win.app_id.eq_ignore_ascii_case("steam_app_default")
-        && win.wl_surface().is_some_and(|s| !crate::xwayland::is_xwayland_surface(s))
+        && !win.pip
+        // && win.wl_surface().is_some_and(|s| !crate::xwayland::is_xwayland_surface(s))
 }
 
 /// The window's size and place apart from any tile or maximized state
@@ -190,6 +208,85 @@ pub fn fit(place: &Place, r: Rect, top: i32) -> (i32, i32, i32, i32) {
 }
 
 impl FeatherCompositor {
+    /*
+    called in main.rs:
+    AppMenus::new(): state.maybe_launch_autostart() -> reopen_previous_session()
+
+    main.rs also load space modes:
+    state.space_layouts.load_modes(&modes)
+
+    related:
+    remember_closing_window()
+     */
+    pub fn restore_window_state(&mut self, idx: usize) -> bool {
+        let win = &self.windows[idx];
+        if win.toplevel().is_none() { return false; }
+
+        if win.app_id.is_empty() {
+            self.shell.notify("map !app_id", "");
+            return false;
+        }
+
+        /*
+            let Some(i) = self.app_registry.app_for_app_id(&win.app_id) else { continue };
+            let app = &self.app_registry.apps[i];
+            if matches!(app.action, crate::apps::AppAction::Exec(_)) && !open.contains(&app.id) {
+                open.push(app.id.clone());
+            }
+         */
+        let program = self.app_registry.app_for_app_id(&win.app_id).map(|i| self.app_registry.apps[i].id.clone());
+        let reopening = program.and_then(|p| self.window_memory.reopening.iter().position(|a| *a == p));
+        if let Some(i) = reopening {
+            // remove before skip (xwayland)
+            self.window_memory.reopening.swap_remove(i);
+        }
+
+        let skip = win.maximized || win.fullscreen
+            || win.is_dialog()
+            || win.wl_surface().is_some_and(|s| crate::xwayland::is_xwayland_surface(s));
+        // skip = skip || self.windows.iter().any(|w| w.app_id == win.app_id && w.id != win.id);
+        if skip { return false; }
+
+        let Some((_, place)) = self.window_memory.places.remove(&win.app_id) else {
+            return false;
+        };
+
+        let rects = self.monitor_rects();
+        let r = rects.iter().find(|r| r.contains(place.x as f64, place.y as f64)).copied().unwrap_or_else(|| self.monitor_at(self.pointer_location.x, self.pointer_location.y));
+        let top = if r.x == 0 && r.y == 0 { crate::theme::TOP_BAR_HEIGHT } else { 0 };
+        let (x, y, w, h) = fit(&place, r, top);
+        let free = (x, y, w, h);
+
+        let win = &mut self.windows[idx];
+
+        win.remembered_space = Some(place.space);
+        win.remembered_place = Some((x, y));
+
+        if place.scratch {
+            win.width = w;
+            win.height = h;
+            // win.resize_client(w, h);
+            let quiet = reopening.is_some() || self.start_time.elapsed() < LOGIN_QUIET;
+            win.remembered_scratch = Some(quiet);
+        } else if place.maximized {
+            win.maximize_on(true, r);
+            win.saved_rect = Some(free);
+        } else if let Some(tile) = place.tile {
+            win.tile_to(tile, tile.frame(crate::tiling::work_area(r)));
+            win.tile_free = Some(free);
+        } else {
+            win.width = w;
+            win.height = h;
+            // win.resize_client(w, h);
+            win.remembered_width = self.window_memory.widths.remove(&win.app_id);
+            if win.remembered_width.is_some() {
+                // self.shell.notify(format!("set remembered_width: {} {}", win.remembered_width.unwrap(), win.app_id), "");
+            }
+        }
+
+        reopening.is_some()
+    }
+
     /// A new window's first commit, before its first configure: the size rides along with it,
     /// so the program draws the right size from the first frame. A second window of a program
     /// that is already open cascades instead.
@@ -270,6 +367,20 @@ impl FeatherCompositor {
         let modes = self.space_layouts.configured_modes();
         self.window_memory.space_modes = modes.clone();
         let text = self.window_memory.text(&open, &modes);
+
+        let text = format!("{text}\n{}", self.space_layouts.data_str(&self.windows));
+        
+        // remember more for reopening apps, remember_closing_window() just remembers place
+        self.space_layouts.data(&self.windows).into_iter().for_each(|(space, wins, focused)|  {
+            wins.into_iter().for_each(|(app_id, order, width)| {
+                let memory = &mut self.window_memory;
+                memory.orders.insert(app_id.to_string(), order);
+                memory.widths.insert(app_id.to_string(), width);
+                memory.focused.insert(app_id.to_string(), focused == app_id);
+            });
+        });
+        self.shell.notify("Save session", self.space_layouts.info(self.spaces.current));
+
         let Some(file) = path() else { return };
         let _ = std::thread::Builder::new().name("feather-windows".into()).spawn(move || {
             let tmp = file.with_extension("conf.tmp");
@@ -308,6 +419,7 @@ impl FeatherCompositor {
         if !self.restore_session || self.larvis_desktop {
             return;
         }
+        self.restoring_session = true;
         for id in list {
             let Some(app) = self.app_registry.apps.iter().find(|a| a.id == id) else { continue };
             let crate::apps::AppAction::Exec(cmd) = &app.action else { continue };

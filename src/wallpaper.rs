@@ -13,27 +13,31 @@ pub enum ImageSource {
 }
 /// Built-in pictures, in gallery order. The first three are generated paintings, the rest
 /// are procedural (tools/wallpaper-gen); all are original artwork of the project.
-pub const COUNT: usize = 8;
-pub const NAMES: [&str; COUNT] = ["Рассвет", "Сияние", "Горное озеро", "Волны", "Дюны", "Хребты", "Изумруд", "Графит"];
+pub const COUNT: usize = 4;
+pub const NAMES: [&str; COUNT] = ["Рассвет", "Сияние", "Горное озеро", "Волны"/*, "Дюны", "Хребты", "Изумруд", "Графит"*/];
 const IDS: [&str; COUNT] = [
     "feather-dawn",
     "feather-aurora",
     "feather-lake",
     "feather-waves",
+    /*
     "feather-dunes",
     "feather-ridges",
     "feather-emerald",
     "feather-graphite",
+     */
 ];
 const IMAGES: [&[u8]; COUNT] = [
     include_bytes!("../assets/wallpapers/feather-dawn.png"),
     include_bytes!("../assets/wallpapers/feather-aurora.png"),
     include_bytes!("../assets/wallpapers/feather-lake.png"),
     include_bytes!("../assets/wallpapers/feather-waves.jpg"),
+    /*
     include_bytes!("../assets/wallpapers/feather-dunes.jpg"),
     include_bytes!("../assets/wallpapers/feather-ridges.jpg"),
     include_bytes!("../assets/wallpapers/feather-emerald.jpg"),
     include_bytes!("../assets/wallpapers/feather-graphite.jpg"),
+     */
 ];
 /// Encoded bundled wallpaper (visual checks render the menu bar over each)
 #[cfg(test)]
@@ -45,10 +49,12 @@ const THUMBS: [&[u8]; COUNT] = [
     include_bytes!("../assets/wallpapers/feather-aurora-thumb.png"),
     include_bytes!("../assets/wallpapers/feather-lake-thumb.png"),
     include_bytes!("../assets/wallpapers/feather-waves-thumb.png"),
+    /*
     include_bytes!("../assets/wallpapers/feather-dunes-thumb.png"),
     include_bytes!("../assets/wallpapers/feather-ridges-thumb.png"),
     include_bytes!("../assets/wallpapers/feather-emerald-thumb.png"),
     include_bytes!("../assets/wallpapers/feather-graphite-thumb.png"),
+     */
 ];
 
 /// How a picture whose proportions differ from the screen's is laid out

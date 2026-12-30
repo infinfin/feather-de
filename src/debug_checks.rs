@@ -4,6 +4,7 @@ use crate::{
     FeatherCompositor,
 };
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::backend::input::InputTime;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 fn at(
@@ -281,13 +282,13 @@ pub fn install(state: &mut FeatherCompositor) -> Result<(), Box<dyn std::error::
         at(state, 1400, |st| {
             assert!(st.pointer_locked()); let before=st.pointer_location;
             st.game_relative_motion((3.0,-2.0).into(),(7.0,-5.0).into(),1_000_000);
-            st.on_pointer_motion((before.x+3.0,before.y-2.0).into(),1400);
+            st.on_pointer_motion((before.x+3.0,before.y-2.0).into(),InputTime::from_millis(1400));
             assert_eq!(st.pointer_location,before);
         })?;
         at(state, 1500, |st| {
             assert!(st.pointer_locked()); let before=st.pointer_location;
             st.game_relative_motion((-5.0,1.0).into(),(-9.0,4.0).into(),1_000_100);
-            st.on_pointer_motion((10000.0,10000.0).into(),1500);
+            st.on_pointer_motion((10000.0,10000.0).into(),InputTime::from_millis(1500));
             assert_eq!(st.pointer_location,before);
         })?;
         at(state, 1700, |st| st.debug_pointer_button(0x111,false))?;
@@ -1560,9 +1561,9 @@ pub fn install(state: &mut FeatherCompositor) -> Result<(), Box<dyn std::error::
             let (cx, cy) = w.client_origin();
             let p: smithay::utils::Point<f64, smithay::utils::Logical> = (cx as f64 + dx, cy as f64 + dy).into();
             let t = s.start_time.elapsed().as_millis() as u32;
-            s.on_pointer_motion(p, t);
-            s.on_pointer_button(0x110, smithay::backend::input::ButtonState::Pressed, t + 1);
-            s.on_pointer_button(0x110, smithay::backend::input::ButtonState::Released, t + 40);
+            s.on_pointer_motion(p, InputTime::from_millis(t));
+            s.on_pointer_button(0x110, smithay::backend::input::ButtonState::Pressed, InputTime::from_millis(t + 1));
+            s.on_pointer_button(0x110, smithay::backend::input::ButtonState::Released, InputTime::from_millis(t + 40));
         }
         at(state, 4000, |s| { click(s, 110.0, 20.0); eprintln!("[feather-minimize-check] ping"); })?;
         at(state, 4600, |s| { click(s, 40.0, 20.0); eprintln!("[feather-minimize-check] minimize"); })?;
@@ -2043,7 +2044,9 @@ pub fn install(state: &mut FeatherCompositor) -> Result<(), Box<dyn std::error::
     if let Ok(root) = std::env::var("FEATHER_DEBUG_POLKIT") {
         let socket = std::path::Path::new(&root).join("helper.socket");
         polkit_fake_helper(&socket)?;
+        unsafe {
         std::env::set_var("FEATHER_POLKIT_HELPER_SOCKET", &socket);
+        }
         let agent = crate::polkit_agent::Agent::detached(&state.loop_handle)?;
         state.polkit = Some(agent.clone());
         let me = unsafe { libc::getuid() };
@@ -2706,6 +2709,7 @@ pub fn install(state: &mut FeatherCompositor) -> Result<(), Box<dyn std::error::
         // with FEATHER_PROFILE its commits fall to ~1/s while minimized and come back after.
         fn motion(s: &mut FeatherCompositor, x: f64, y: f64) {
             let t = s.start_time.elapsed().as_millis() as u32;
+            let t = InputTime::from_millis(t);
             s.on_pointer_motion((x, y).into(), t);
         }
         at(state, 2500, |s| {

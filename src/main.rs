@@ -20,6 +20,7 @@ mod larvis;
 mod mission;
 mod night;
 mod brightness;
+mod auto_brightness;
 mod gtk_theme;
 mod gtk_shell;
 mod debug_checks;
@@ -48,6 +49,7 @@ mod settings;
 mod system_settings;
 mod system_preferences;
 mod wallpaper;
+mod portal;
 mod file_portal;
 mod file_manager1;
 mod dbus_auth;
@@ -176,6 +178,19 @@ pub enum DragOperation {
 }
 
 pub struct FeatherCompositor {
+    // "Focus Follows Mouse"
+    pub focus_follows_mouse: bool,
+    // delay focus after a hover time
+    pub ffm_hover: Option<(u64, smithay::reexports::calloop::RegistrationToken)>,
+    pub warp_pointer_dialog: bool,
+
+    /// Parent window ID explicitly focused while a non-modal child dialog floats above it
+    // pub allow_parent_focus: Option<u64>,
+    // pub restore_window_tried: std::collections::HashSet<wayland_server::protocol::wl_surface::WlSurface>,
+
+    pub auto_brightness: auto_brightness::AutoBrightnessScheduler,
+    pub als_worker: Option<auto_brightness::AlsWorker>,
+
     /// Deterministic nested checks accept only their internal pointer events.
     debug_input_only: bool,
     larvis_desktop: bool,
@@ -334,6 +349,7 @@ pub struct FeatherCompositor {
     pub clip_history: crate::clipboard::ClipHistory,
     /// At login, start again the programs that were open at the end of the last session
     pub restore_session: bool,
+    pub restoring_session: bool,
     pub last_titlebar_click: Option<(Instant, u64)>,
     /// Buttons currently held (by evdev code), whether or not a client saw the press
     pub pressed_buttons: Vec<u32>,
@@ -409,7 +425,14 @@ pub struct FeatherCompositor {
     pub notes_buffer: String,
 }
 
+smithay::delegate_dispatch2!(FeatherCompositor);
+
 impl FeatherCompositor {
+    pub fn start_time_ms(&self) -> smithay::backend::input::InputTime {
+        let time = self.start_time.elapsed().as_millis() as u32;
+        smithay::backend::input::InputTime::from_millis(time)
+    }
+
     /// Single source of truth for stacking → activation → keyboard focus.
     /// The topmost visible window is active; only Wayland windows receive keyboard focus.
     pub fn refresh_focus(&mut self) {
@@ -422,23 +445,85 @@ impl FeatherCompositor {
         self.scratch_sync();
         self.space_layout_sync();
         self.auto_minimize_displaced_fullscreen();
+
+        // keep activated strictly in sync with keyboard focus
+
+        // 1. Capture the intended focus candidate BEFORE non-modal child dialogs
+        //    are lifted above their clicked parent.
+        let mut focus_id = self.windows.iter()
+            .rfind(|w| w.is_visible() && !w.pip_ghost && !self.auxiliary_game_window(w))
+            .map(|w| w.id);
+
+        // 2. Keep all transient/modal child dialogs visually above their parents.
         self.keep_child_dialogs_above_parents();
         self.sync_pip_topbar();
         let top = self.windows.iter().rposition(|w| w.is_visible() && !w.pip_ghost && !self.auxiliary_game_window(w));
+
+        // 3. If the intended focus window has a visible MODAL child dialog,
+        //    redirect focus to the topmost modal descendant (blocking the parent).
+        //    Non-modal dialogs (!w.modal) stay visually on top without stealing focus back.
+        if let Some(fid) = focus_id {
+            let modal_child = self
+                .collect_child_dialog_ids(fid)
+                .into_iter()
+                .rfind(|cid| {
+                    self.windows.iter()
+                        .any(|w| w.id == *cid && w.is_visible() && w.modal)
+                });
+            if let Some(mid) = modal_child {
+                focus_id = Some(mid);
+            }
+        }
+        let top = focus_id.and_then(|id| self.windows.iter().position(|w| w.id == id));
+
         // The desktop keeps the keyboard until another window comes to the front
         if self.shell.desktop.focused && top.map(|i| self.windows[i].id) != self.desktop_focus_top {
             self.shell.desktop.focused = false;
         }
         let desktop = self.shell.desktop.focused;
+
+        let modal = self.auth.is_open() || self.modal_keyboard_wanted();
+        self.modal_keyboard_focus = self.modal_keyboard_wanted();
+        let layer_target = self.layer_keyboard_target();
+        let overlay_active = self.lock.active
+            || desktop
+            || modal
+            || self.shell.switcher.is_some()
+            || self.shell.ring.is_some()
+            || layer_target.is_some();
+
+        let target = if self.lock.active {
+            self.lock_focus()
+        } else if modal || self.shell.switcher.is_some() || self.shell.ring.is_some() {
+            None
+        } else if let Some(layer) = layer_target {
+            Some(layer)
+        } else if desktop {
+            None
+        } else {
+            top.and_then(|i| self.windows[i].wl_surface().cloned())
+        };
+
+        let keyboard = self.keyboard.clone();
+        if keyboard.current_focus() != target {
+            self.clear_all_forwarded_pressed_keys();
+            keyboard.set_focus(self, target, SERIAL_COUNTER.next_serial());
+        }
+
         // While the Подложка slides, nobody is told about focus yet: each told client repaints
         // its whole window, and uploading that picture costs the slide its frames. The keyboard
         // below moves at once; the active look follows when the slide ends.
         self.activation_deferred = self.animations.scratch_moving();
         if !self.activation_deferred {
             for (i, w) in self.windows.iter_mut().enumerate() {
-                w.set_activated(!self.lock.active && !desktop && Some(i) == top);
+                // w.set_activated(!self.lock.active && !desktop && Some(i) == top);
+                w.set_activated(!overlay_active && Some(i) == top);
+                // if !self.lock.active && !desktop && Some(i) == top {
+                //     self.shell.notify(format!("focus activate: {}", w.app_id), format!("{}", w.title))
+                // }
             }
         }
+        /*
         let modal = self.auth.is_open() || self.modal_keyboard_wanted();
         self.modal_keyboard_focus = self.modal_keyboard_wanted();
         let target = if self.lock.active {self.lock_focus()} else if modal || self.shell.switcher.is_some() || self.shell.ring.is_some() {None} else if let Some(layer) = self.layer_keyboard_target() {Some(layer)} else if desktop {None} else {top.and_then(|i| self.windows[i].wl_surface().cloned())};
@@ -447,6 +532,8 @@ impl FeatherCompositor {
             self.clear_all_forwarded_pressed_keys();
             keyboard.set_focus(self, target, SERIAL_COUNTER.next_serial());
         }
+        */
+
         self.sync_pointer_constraint();
         self.shell.topbar_dirty = true;
         self.pointer_focus_dirty = true;
@@ -487,7 +574,8 @@ impl FeatherCompositor {
                 .find(|p| p.id != w.id && p.wl_surface() == Some(&parent_surface))
                 .map(|p| p.id);
         }
-        if w.modal {
+        // todo2
+        if w.modal || w.dialog {
             let surface = w.wl_surface()?;
             if !crate::xwayland::is_xwayland_surface(surface) {
                 let pid = crate::handlers::surface_client_pid(surface)?;
@@ -499,6 +587,7 @@ impl FeatherCompositor {
                         p.id != w.id
                             && p.mapped
                             && !p.modal
+                            && !p.dialog
                             && p.space == w.space
                             && p.wl_surface().is_some_and(|ps| {
                                 !crate::xwayland::is_xwayland_surface(ps)
@@ -577,6 +666,8 @@ impl FeatherCompositor {
             if !w.mapped || w.minimized {
                 continue;
             }
+            // todo
+            // if !w.modal { continue; }
             if let Some(pid) = self.parent_window_id_of(i) {
                 if self.windows.iter().any(|p| p.id == pid && p.mapped && !p.minimized) {
                     edges.push((w.id, pid));
@@ -897,11 +988,11 @@ impl FeatherCompositor {
         match image {
             CursorImageStatus::Hidden => window.set_cursor_visible(false),
             CursorImageStatus::Named(icon) => {
-                window.set_cursor(icon);
+                window.set_cursor(icon.into());
                 window.set_cursor_visible(true);
             }
             CursorImageStatus::Surface(_) => {
-                window.set_cursor(CursorIcon::Default);
+                window.set_cursor(CursorIcon::Default.into());
                 window.set_cursor_visible(true);
             }
         }
@@ -1329,6 +1420,33 @@ impl FeatherCompositor {
         }
         self.dock_model_dirty = true;
         self.save_settings();
+
+        if self.own_session {
+            let scheme: u32 = if next == Appearance::Dark { 1 } else { 2 };
+            crate::portal::notify_setting_async(
+                "org.freedesktop.appearance",
+                "color-scheme",
+                crate::portal::value(scheme),
+            );
+            /*
+            std::thread::Builder::new()
+                .name("feather-portal-notify".into())
+                .stack_size(256 * 1024)
+                .spawn(move || {
+                    let _ = futures_lite::future::block_on(async move {
+                        let conn = zbus::Connection::session().await?;
+                        conn.call_method(
+                            Some("org.freedesktop.impl.portal.desktop.feather"),
+                            "/org/freedesktop/portal/desktop",
+                            Some("org.freedesktop.impl.portal.Settings"),
+                            "NotifyAppearanceChanged",
+                            &(next == Appearance::Dark,),
+                        )
+                        .await
+                    });
+                }).unwrap();
+             */
+        }
     }
 
     pub fn save_settings(&self) {
@@ -1788,6 +1906,10 @@ impl FeatherCompositor {
                 _ => {}
             }
         }
+        if self.restoring_session {
+            self.shell.notify("Session restoring, please wait a minute!", "");
+            return;
+        }
         match action {
             ShellClickAction::ToggleLarvisDesktop => self.toggle_larvis_desktop(),
             ShellClickAction::SystemSettings(action)=>self.apply_system_setting(action),
@@ -1850,6 +1972,14 @@ impl FeatherCompositor {
                         &self.wayland_socket_name,
                         Some(&token),
                     ) {
+                        if let Some(app) = self.app_registry.apps.iter().find(|app| {
+                            match &app.action {
+                                AppAction::Exec(c) => *c == cmd,
+                                _ => false,
+                            }
+                        }) {
+                            self.window_memory.reopening.push(app.id.to_string());
+                        }
                         self.watch_launch(sid, cmd.clone());
                         self.shell.notify(
                             format!("Запуск: {}", app_name),
@@ -2669,6 +2799,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     run_compositor()
 }
 
+// todo2
+use smithay::wayland::text_input::TextInputActivation;
+use smithay::{
+    backend::input::InputEvent,
+    wayland::virtual_keyboard::{
+        VirtualKeyboardBackend, VirtualKeyboardHandler, VirtualKeyboardSpecialEvent,
+    },
+};
+use smithay::backend::input::{InputTime, TabletToolDescriptor};
+
+impl TextInputActivation for FeatherCompositor {
+    // If all methods have default implementations, an empty block works;
+    // otherwise, implement the required enable/disable callbacks (e.g., to show/hide an on-screen keyboard or update IME state).
+}
+
+impl VirtualKeyboardHandler for FeatherCompositor {
+    fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
+        match event {
+            InputEvent::Keyboard { event } => {
+                // Route through your existing keyboard / keybinding handler
+                // (e.g., self.on_keyboard_key(event))
+            }
+            InputEvent::Special(VirtualKeyboardSpecialEvent::KeymapChanged { .. }) => {
+                // Optional: handle custom keymap updates sent by the virtual keyboard client
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn run_compositor() -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<'static, FeatherCompositor> = EventLoop::try_new()?;
     let display: Display<FeatherCompositor> = Display::new()?;
@@ -2752,22 +2912,36 @@ pub fn run_compositor() -> Result<(), Box<dyn std::error::Error>> {
         crate::backend::Backend::Drm(Box::new(d))
     } else {
         let window_attrs = if larvis_desktop {
+            use smithay::reexports::winit::platform::wayland::WindowAttributesWayland;
+            let wayland_attrs = WindowAttributesWayland::default()
+                .with_name(LARVIS_DESKTOP_ID, LARVIS_DESKTOP_ID);
+            smithay::reexports::winit::window::WindowAttributes::default()
+                .with_platform_attributes(Box::new(wayland_attrs))
+                .with_surface_size(smithay::reexports::winit::dpi::LogicalSize::new(1440.0, 900.0))
+            /*
             use smithay::reexports::winit::platform::wayland::WindowAttributesExtWayland;
             smithay::reexports::winit::window::Window::default_attributes()
                 .with_name(LARVIS_DESKTOP_ID, LARVIS_DESKTOP_ID)
                 .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(1440.0, 900.0))
+             */
                 .with_title("Рабочий стол Ларвиса")
                 .with_decorations(false)
         } else if is_windowed {
+            smithay::reexports::winit::window::WindowAttributes::default()
+                .with_surface_size(smithay::reexports::winit::dpi::LogicalSize::new(1440.0, 900.0))
+            /*
             smithay::reexports::winit::window::Window::default_attributes()
                 .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(1440.0, 900.0))
+             */
                 .with_title("Пёрышко DE (Windowed)")
                 .with_visible(true)
         } else {
-            smithay::reexports::winit::window::Window::default_attributes()
+            smithay::reexports::winit::window::WindowAttributes::default()
+            // smithay::reexports::winit::window::Window::default_attributes()
                 .with_title("Пёрышко DE")
                 .with_decorations(false)
-                .with_fullscreen(Some(smithay::reexports::winit::window::Fullscreen::Borderless(None)))
+                .with_fullscreen(Some(smithay::reexports::winit::monitor::Fullscreen::Borderless(None)))
+                // .with_fullscreen(Some(smithay::reexports::winit::window::Fullscreen::Borderless(None)))
                 .with_visible(true)
         };
         let (b, l) = winit::init_from_attributes::<GlesRenderer>(window_attrs)?;
@@ -2840,6 +3014,7 @@ pub fn run_compositor() -> Result<(), Box<dyn std::error::Error>> {
             subpixel: Subpixel::HorizontalRgb,
             make: "Feather DE".into(),
             model: "Display".into(),
+            serial_number: "0".into(), // todo2
         },
     );
     let _output_global = output.create_global::<FeatherCompositor>(&dh);
@@ -2939,6 +3114,12 @@ pub fn run_compositor() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|pos| args.get(pos + 1)).cloned();
 
     let mut state = FeatherCompositor {
+        focus_follows_mouse: true,
+        ffm_hover: None,
+        warp_pointer_dialog: true,
+        // restore_window_tried: Default::default(),
+        auto_brightness: auto_brightness::AutoBrightnessScheduler::new(),
+        als_worker: None,
         debug_input_only: larvis_desktop || std::env::var_os("FEATHER_DEBUG_INPUT_ONLY").is_some(),
         larvis_desktop,
         larvis_manual_input: false,
@@ -3085,6 +3266,7 @@ pub fn run_compositor() -> Result<(), Box<dyn std::error::Error>> {
         disk_search: crate::spotlight::DiskSearch::new(&event_loop.handle())?,
         clip_history: crate::clipboard::ClipHistory::new(saved.clipboard_history, &event_loop.handle())?,
         restore_session: saved.restore_session,
+        restoring_session: false,
         last_titlebar_click: None,
         pressed_buttons: Vec::new(),
         pointer_focus_dirty: false,
@@ -3201,6 +3383,46 @@ pub fn run_compositor() -> Result<(), Box<dyn std::error::Error>> {
     if is_standalone || use_drm || std::env::var_os("FEATHER_DEBUG_BRIGHTNESS").is_some() {
         state.brightness = crate::brightness::Brightness::new(&state.loop_handle).ok();
         crate::battery::start(&state.loop_handle);
+
+        if !true {
+            let (als_worker, als_rx) = auto_brightness::AlsWorker::spawn();
+            state.als_worker = Some(als_worker);
+
+            use smithay::reexports::calloop::channel;
+            let _ = state.loop_handle.insert_source(als_rx, |event, _, state|
+                match event {
+                    channel::Event::Msg(msg) => {
+                        match msg {
+                            auto_brightness::AlsEvent::Lux(lux) => {
+                                // 31
+                                // state.shell.notify(format!("ALS: {lux}"), "");
+                                state.auto_brightness.on_als_updated(lux, &state.loop_handle);
+                            }
+                            auto_brightness::AlsEvent::Unavailable => {
+                                // state.shell.notify("ALS unavailable", "");
+                                // Keep last_als_lux = 0.0; predictor continues using screen luma alone
+                                // state.auto_brightness.als_available = false;
+                                // Background thread already exited; clear the handle
+                                state.als_worker = None;
+                            }
+                        }
+                    },
+                    channel::Event::Closed => {
+                        state.als_worker = None;
+                    }
+                }
+            );
+        }
+
+        if !true && let crate::backend::Backend::Drm(d) = &state.backend {
+            let info = d.heads.iter().map(|head| {
+                let sec_gpu = (head.device != d.device)
+                    .then(|| d.extra.iter().find(|g| g.device == head.device && g.renderer.is_some()))
+                    .flatten();
+                if sec_gpu.is_some() { "1" } else { "0" }
+            }).collect::<Vec<_>>().join("|");
+            state.shell.notify(format!("DRM: {info} {}", d.heads.len()), format!("{:?}", std::env::var_os("FEATHER_SINGLE_GPU")));
+        }
     }
     // Nested runs share the host's session bus: they never serve its notifications.
     if is_standalone || use_drm || std::env::var_os("FEATHER_DEBUG_NOTIFY").is_some() {

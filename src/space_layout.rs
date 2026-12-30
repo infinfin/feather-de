@@ -26,6 +26,7 @@ const KEY_RESIZE_STEP: f32 = 0.06;
 
 /// Preset column widths cycled by `Super + R` in `Tape` mode: 1/2 → 2/3 → Full → 1/3.
 pub const TAPE_PRESETS: [f32; 4] = [0.5, 2.0 / 3.0, 1.0, 1.0 / 3.0];
+pub const TAPE_DEFAULT_WIDTH: f32 = 0.8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SpaceMode {
@@ -130,7 +131,7 @@ impl PerSpace {
         self.widths
             .iter()
             .find(|(id, _)| *id == win_id)
-            .map_or(0.5, |(_, f)| *f)
+            .map_or(TAPE_DEFAULT_WIDTH, |(_, f)| *f)
     }
 
     fn set_width_frac(&mut self, win_id: u64, frac: f32) {
@@ -161,6 +162,63 @@ impl Default for SpaceLayouts {
 }
 
 impl SpaceLayouts {
+    pub fn info(&self, space: u32) -> String {
+        let ps = &self.spaces[space as usize];
+        format!("{:?} {:?}  {:?} {}  {:?}", ps.widths, ps.order, ps.focused_col, ps.scroll, ps.saved_before_full)
+    }
+    pub fn data_str(&self, windows: &Vec<crate::window::ManagedWindow>) -> String {
+        self.spaces.iter().enumerate().map(|(space, ps)| {
+            let wins = ps.order.iter().enumerate().map(|(order, id)| {
+                if let Some(win) = windows.iter().find(|win| win.id == *id) && !win.is_dialog() {
+                    let mut width = 0.;
+                    for (id, w) in &ps.widths {
+                        if win.id == *id {
+                            width = *w;
+                        }
+                    }
+                    format!("{} {} {}", win.app_id.clone(), order, width)
+                } else {
+                    "".to_string()
+                }
+            }).collect::<Vec<_>>().join("|");
+            if wins.is_empty() {
+                return "".to_string();
+            }
+            let focused = if let Some(id) = ps.focused_col
+                && let Some(win) = windows.iter().find(|win| win.id == id){
+                win.app_id.clone()
+            } else {
+                "".to_string()
+            };
+            format!("space_data\t{space}\t{focused}\t{wins}")
+        }).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
+    }
+    pub fn data(&self, windows: &Vec<crate::window::ManagedWindow>) -> Vec<(usize, Vec<(String, usize, f32)>, String)> {
+        self.spaces.iter().enumerate().map(|(space, ps)| {
+            let wins = ps.order.iter().enumerate().filter_map(|(order, id)| {
+                if let Some(win) = windows.iter().find(|win| win.id == *id) {
+                    let mut width = 0.;
+                    for (id, w) in &ps.widths {
+                        if win.id == *id {
+                            width = *w;
+                        }
+                    }
+                    Some((win.app_id.clone(), order, width))
+                } else {
+                    None
+                }
+            }).collect::<Vec<_>>();
+            if wins.is_empty() { return None; }
+            let focused = if let Some(id) = ps.focused_col
+                && let Some(win) = windows.iter().find(|win| win.id == id){
+                win.app_id.clone()
+            } else {
+                "".to_string()
+            };
+            Some((space, wins, focused))
+        }).flatten().collect::<Vec<_>>()
+    }
+
     pub fn mode(&self, space: u32) -> SpaceMode {
         self.spaces
             .get(space as usize)
@@ -318,7 +376,7 @@ pub fn tape_inner(area: Rect) -> Rect {
         x: area.x + TAPE_PAD,
         y: area.y + TAPE_PAD,
         w: (area.w - 2 * TAPE_PAD).max(MIN_WINDOW_W),
-        h: (area.h - 2 * TAPE_PAD).max(MIN_WINDOW_H),
+        h: (area.h - 2 * TAPE_PAD + 4).max(MIN_WINDOW_H),
     }
 }
 
@@ -794,10 +852,20 @@ impl FeatherCompositor {
         self.needs_redraw = true;
     }
 
-    fn tape_column_widths(&self, space: u32, ids: &[u64], inner_w: i32) -> Vec<(u64, i32)> {
+    fn tape_column_widths(&mut self, space: u32, ids: &[u64], inner_w: i32) -> Vec<(u64, i32)> {
         let ps = &self.space_layouts.spaces[space as usize];
         ids.iter()
             .map(|&id| {
+                // get mut ps
+                let ps = &mut self.space_layouts.spaces[space as usize];
+                if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
+                    if let Some(frac) = win.remembered_width.take() && frac > 0. {
+                        ps.set_width_frac(id, frac);
+                        // self.shell.notify(format!("remembered_width: {} {}", frac, win.app_id), "");
+                    } else {
+                        // self.shell.notify(format!("tape width: {} {}", ps.width_frac(id), win.app_id), "");
+                    }
+                }
                 let frac = ps.width_frac(id);
                 let (min, max) = self
                     .windows
@@ -861,6 +929,7 @@ impl FeatherCompositor {
         for (&id, rect) in ids.iter().zip(rects) {
             if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
                 win.scratch_resize_edges = lr_edges;
+                // resize window
                 win.fit_tile_frame(rect);
             }
         }
@@ -1050,6 +1119,7 @@ impl FeatherCompositor {
             }
         }
         self.space_layout_sync();
+        self.window_memory_changed();
     }
 
     /// `Ctrl/Alt + Super + стрелки`: move split divider (`Tile`) or resize active column (`Tape`).
@@ -1144,6 +1214,7 @@ impl FeatherCompositor {
             }
         }
         self.space_layout_sync();
+        self.window_memory_changed();
     }
 
     /// `Super + 0`: equalize all splits (`Tile`) or reset all column widths to 50% (`Tape`).
@@ -1228,7 +1299,7 @@ impl FeatherCompositor {
                     let prev = ps
                         .saved_before_full
                         .filter(|&(wid, _)| wid == id)
-                        .map_or(0.5, |(_, f)| f);
+                        .map_or(TAPE_DEFAULT_WIDTH, |(_, f)| f);
                     ps.saved_before_full = None;
                     ps.set_width_frac(id, prev);
                 }
@@ -1279,7 +1350,7 @@ impl FeatherCompositor {
                     let prev = ps
                         .saved_before_full
                         .filter(|&(id, _)| id == active_id)
-                        .map_or(0.5, |(_, f)| f);
+                        .map_or(TAPE_DEFAULT_WIDTH, |(_, f)| f);
                     ps.saved_before_full = None;
                     ps.set_width_frac(active_id, prev);
                 } else {
@@ -1424,7 +1495,7 @@ impl FeatherCompositor {
                 {
                     ps.last_divider_click = None;
                     ps.saved_before_full = None;
-                    ps.set_width_frac(win_id, 0.5);
+                    ps.set_width_frac(win_id, TAPE_DEFAULT_WIDTH);
                     ps.invalidate();
                     self.space_layout_sync();
                     return true;

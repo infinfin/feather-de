@@ -180,6 +180,7 @@ impl FeatherCompositor {
     }
 
     pub fn show_space_banner(&mut self, carried: bool) {
+        if true { return; }
         if self.larvis_shown || self.mission_open() {
             return;
         }

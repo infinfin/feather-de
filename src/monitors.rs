@@ -172,6 +172,7 @@ impl crate::FeatherCompositor {
                         subpixel: smithay::output::Subpixel::Unknown,
                         make: "Feather DE".into(),
                         model: name.clone(),
+                        serial_number: "0".into(), // todo2
                     },
                 );
                 let global = output.create_global::<Self>(&self.display_handle);

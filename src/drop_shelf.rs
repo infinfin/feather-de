@@ -46,7 +46,7 @@ use smithay::{
         },
     },
     utils::{Rectangle, Transform, SERIAL_COUNTER},
-    wayland::selection::data_device::{start_dnd, with_source_metadata, SourceMetadata},
+    // wayland::selection::data_device::{start_dnd, with_source_metadata, SourceMetadata},
 };
 use tiny_skia::{FilterQuality, Pixmap, PixmapMut, PixmapPaint};
 
@@ -1510,6 +1510,67 @@ fn multi_item_formats(items: &[&ShelfItem]) -> (Vec<(String, Vec<u8>)>, Vec<Path
     (formats, Vec::new())
 }
 
+// todo2
+use std::{
+    // io::Write,
+    // os::fd::OwnedFd,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        // Arc,
+    },
+};
+use smithay::{
+    input::{
+        dnd::{DnDGrab, Source, SourceMetadata},
+        pointer::{Focus, },
+    },
+    utils::{IsAlive, },
+};
+
+#[derive(Clone)]
+struct ShelfDragSource {
+    formats: Vec<(String, Vec<u8>)>,
+    alive: Arc<AtomicBool>,
+}
+
+impl IsAlive for ShelfDragSource {
+    fn alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+}
+
+impl Source for ShelfDragSource {
+    fn metadata(&self) -> Option<SourceMetadata> {
+        Some(SourceMetadata {
+            mime_types: self.formats.iter().map(|(m, _)| m.clone()).collect(),
+            dnd_actions: smallvec::smallvec![smithay::input::dnd::DndAction::Copy, smithay::input::dnd::DndAction::Move],
+        })
+    }
+
+    fn choose_action(&self, _action: smithay::input::dnd::DndAction) {}
+
+    fn send(&self, mime_type: &str, fd: OwnedFd) {
+        let Some((_, data)) = self.formats.iter().find(|(m, _)| m == mime_type).cloned() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("feather-shelf-dnd-send".into())
+            .spawn(move || {
+                let _ = std::fs::File::from(fd).write_all(&data);
+            });
+    }
+
+    fn drop_performed(&self) {}
+
+    fn cancel(&self) {
+        self.alive.store(false, Ordering::Release);
+    }
+
+    fn finished(&self) {
+        self.alive.store(false, Ordering::Release);
+    }
+}
+
 impl FeatherCompositor {
     pub fn start_drop_shelf(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let (tx, rx) = channel::channel::<ShelfMsg>();
@@ -1861,6 +1922,10 @@ impl FeatherCompositor {
         let mods = self.keyboard.modifier_state();
         let keep_copy = mods.alt || mods.ctrl;
         let mime_types: Vec<String> = formats.iter().map(|(m, _)| m.clone()).collect();
+        let source = ShelfDragSource {
+            formats: formats.clone(),
+            alive: Arc::new(AtomicBool::new(true)),
+        };
         self.drop_shelf.outbound = Some(OutboundDrag {
             ids,
             formats,
@@ -1874,6 +1939,18 @@ impl FeatherCompositor {
         }));
         const BTN_LEFT: u32 = 0x110;
         self.consumed_buttons.retain(|&b| b != BTN_LEFT);
+
+        let start_data = GrabStartData {
+            focus: None,
+            button: BTN_LEFT,
+            location: start_cursor.into(),
+        };
+        if let Some(pointer) = self.seat.get_pointer() {
+            let grab = DnDGrab::new_pointer(&self.display_handle, start_data, source, self.seat.clone());
+            pointer.set_grab(self, grab, SERIAL_COUNTER.next_serial(), Focus::Keep);
+        }
+
+        /*
         let metadata = SourceMetadata {
             mime_types,
             dnd_action: DndAction::Copy | DndAction::Move,
@@ -1893,6 +1970,7 @@ impl FeatherCompositor {
             None,
             metadata,
         );
+        */
         self.needs_redraw = true;
     }
 
@@ -2013,9 +2091,12 @@ impl FeatherCompositor {
             return;
         };
 
+        let chosen = source.metadata().and_then(|m| pick_non_uri_mime(&m.mime_types));
+        /*
         let chosen = with_source_metadata(source, |m| pick_non_uri_mime(&m.mime_types))
             .ok()
             .flatten();
+         */
         let Some((mime, is_image)) = chosen else {
             return;
         };

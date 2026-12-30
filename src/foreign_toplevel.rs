@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use smithay::{
-    delegate_foreign_toplevel_list,
+    // delegate_foreign_toplevel_list,
     reexports::{
         wayland_protocols_wlr::foreign_toplevel::v1::server::{
             zwlr_foreign_toplevel_handle_v1::{self, State as WlrState, ZwlrForeignToplevelHandleV1},
@@ -43,7 +43,7 @@ impl ForeignToplevelListHandler for FeatherCompositor {
         &mut self.foreign_list_state
     }
 }
-delegate_foreign_toplevel_list!(FeatherCompositor);
+// delegate_foreign_toplevel_list!(FeatherCompositor);
 
 fn state_bytes(p: &Published) -> Vec<u8> {
     let mut states = Vec::new();

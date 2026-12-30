@@ -11,10 +11,10 @@ use smithay::{
         allocator::dmabuf::Dmabuf,
         renderer::{utils::on_commit_buffer_handler, ImportDma},
     },
-    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
-    delegate_drm_syncobj, delegate_fractional_scale, delegate_output, delegate_primary_selection,
-    delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_activation,
-    delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_foreign, delegate_xdg_shell,
+    // delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
+    // delegate_drm_syncobj, delegate_fractional_scale, delegate_output, delegate_primary_selection,
+    // delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_activation,
+    // delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_foreign, delegate_xdg_shell,
     desktop::{find_popup_root_surface, get_popup_toplevel_coords, PopupKind},
     input::{pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
     reexports::{
@@ -43,7 +43,8 @@ use smithay::{
         fractional_scale::{self, FractionalScaleHandler},
         output::OutputHandler,
         selection::{
-            data_device::{ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler},
+            // data_device::{ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler},
+            data_device::{DataDeviceHandler, DataDeviceState},
             primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
             SelectionHandler,
         },
@@ -54,7 +55,7 @@ use smithay::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
         },
         shm::{ShmHandler, ShmState},
-        tablet_manager::TabletSeatHandler,
+        // tablet_manager::TabletSeatHandler,
         xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
         xdg_foreign::{XdgForeignHandler, XdgForeignState},
     },
@@ -211,6 +212,7 @@ impl FeatherCompositor {
         }
         let location = self.pointer_location;
         let time = self.start_time.elapsed().as_millis() as u32;
+        let time = smithay::backend::input::InputTime::from_millis(time);
         pointer.motion(self, None, &smithay::input::pointer::MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time });
         pointer.frame(self);
         self.pointer_focus_dirty = true;
@@ -253,7 +255,7 @@ impl FeatherCompositor {
         self.shell.topbar_dirty = true;
         self.pointer_focus_dirty = true;
         self.needs_redraw = true;
-        self.window_memory_changed();
+        // self.window_memory_changed();
     }
 
     pub fn set_window_maximized(&mut self, idx: usize, on: bool, r: crate::monitors::Rect) {
@@ -303,6 +305,7 @@ impl FeatherCompositor {
         let Some(idx) = self.window_index_for_toplevel(surface) else {
             return false;
         };
+        if true {} else // restore later (see below) instead of here
         if self.windows[idx].toplevel().is_some_and(|t| !t.is_initial_configure_sent()) {
             self.restore_window_place(idx);
         }
@@ -349,6 +352,8 @@ impl FeatherCompositor {
                 self.place_new_window(idx);
             } else {
                 // A program of the previous session goes back to its desktop
+                // space_layout_sync() which sync tape column width is called in refresh_focus()
+                let reopening = self.restore_window_state(idx);
                 let space = self.windows[idx]
                     .remembered_space
                     .take()
@@ -358,7 +363,9 @@ impl FeatherCompositor {
                 self.windows[idx].space = space;
                 self.windows[idx].off_space = space != self.spaces.current;
                 self.place_new_window(idx);
+                if !reopening {
                 self.window_memory_changed();
+                }
                 // In front of the Подложка a new window joins it, as in Hyprland; so does a program
                 // that lived there when it was last closed
                 let remembered = self.windows[idx].remembered_scratch.take();
@@ -378,10 +385,31 @@ impl FeatherCompositor {
                 self.windows.push(win);
             }
             self.refresh_focus();
+            
+            // after refresh_focus(), clear special remembered stuff
+            // self.windows[idx].remembered_width.take();
+
+            // self.shell.notify(format!("reopening: {}", self.window_memory.reopening.len()), "");
+            if self.restoring_session && self.window_memory.reopening.is_empty() { // todo abnormal window reopening
+                self.restoring_session = false;
+            }
+
+            if self.warp_pointer_dialog {
+                // Warp cursor to the dialog's center AFTER x/y/width/height and focus are finalized
+                // todo If a client sets dialog_hint_changed after newly_mapped, you can also trigger self.warp_pointer_to_window(win_id) inside XdgDialogHandler::dialog_hint_changed when is_dialog transitions from false to true on an already-mapped window.
+                // Because set_scratch_open(true) and self.windows.push(win) reorder self.windows, looking up w.id == win_id avoids stale idx indexing.
+                // if self.windows[idx].is_dialog() && self.windows[idx].is_visible() {
+                //     self.warp_pointer_to_window(win_id);
+                // }
+                if self.windows.iter().any(|w| w.id == win_id && w.is_dialog() && w.is_visible()) {
+                    self.warp_pointer_to_window(win_id);
+                }
+            }
         }
         if changes.unmapped {
             self.windows[idx].mapped_at = None;
             self.windows[idx].suspended = false;
+            self.shell.notify(format!("unmapped: {}", self.windows[idx].app_id), "");
             self.remember_closing_window(idx);
             self.drop_keyboard_focus_if(surface);
             self.refresh_focus();
@@ -489,6 +517,7 @@ impl FeatherCompositor {
         let pointer = self.pointer.clone();
         let serial = SERIAL_COUNTER.next_serial();
         let time = self.start_time.elapsed().as_millis() as u32;
+        let time = smithay::backend::input::InputTime::from_millis(time);
         pointer.unset_grab(self, serial, time);
         pointer.motion(
             self,
@@ -593,6 +622,7 @@ impl XdgShellHandler for FeatherCompositor {
         if let Some(idx) = self.window_index_for_toplevel(surface.wl_surface()) {
             let id = self.windows[idx].id;
             tracing::debug!(id, "toplevel destroyed");
+            // self.shell.notify(format!("toplevel destroyed: {}", self.windows[idx].app_id), "");
             self.remember_closing_window(idx);
             self.windows.remove(idx);
             if matches!(self.active_drag, Some(DragOperation::MoveWindow { win_id, .. }) | Some(DragOperation::ResizeWindow { win_id, .. }) if win_id == id)
@@ -710,17 +740,24 @@ impl XdgForeignHandler for FeatherCompositor {
     }
 }
 
+use smithay::wayland::shell::xdg::dialog::ToplevelDialogHint;
+
 impl XdgDialogHandler for FeatherCompositor {
-    fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
+    // fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
+    fn dialog_hint_changed(&mut self, toplevel: ToplevelSurface, hint: ToplevelDialogHint) {
         let Some(idx) = self.window_index_for_toplevel(toplevel.wl_surface()) else {
             return;
         };
-        if self.windows[idx].modal == is_modal {
+        // Some clients (like GTK4 or Qt6) bind xdg_wm_dialog_v1 and set ToplevelDialogHint::Dialog or Modal on the same commit or one commit after attaching their first buffer.
+        let is_modal = matches!(hint, ToplevelDialogHint::Modal);
+        let is_dialog = matches!(hint, ToplevelDialogHint::Modal | ToplevelDialogHint::Dialog);
+        if self.windows[idx].modal == is_modal && self.windows[idx].dialog == is_dialog {
             return;
         }
         let win_id = self.windows[idx].id;
         self.windows[idx].modal = is_modal;
-        if is_modal {
+        self.windows[idx].dialog = is_dialog;
+        if is_modal || is_dialog {
             self.detach_dialog_from_layouts(idx);
             if self
                 .windows
@@ -842,11 +879,12 @@ impl SelectionHandler for FeatherCompositor {
 }
 
 impl DataDeviceHandler for FeatherCompositor {
-    fn data_device_state(&self) -> &DataDeviceState {
-        &self.data_device_state
+    fn data_device_state(&mut self) -> &mut DataDeviceState {
+        &mut self.data_device_state
     }
 }
 
+/*
 impl ClientDndGrabHandler for FeatherCompositor {
     fn started(&mut self, source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
         self.client_drag_started(source, icon);
@@ -887,22 +925,78 @@ impl ServerDndGrabHandler for FeatherCompositor {
         }
     }
 }
+ */
+// todo2
+use smithay::{
+    input::{
+        // Seat,
+        dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
+        pointer::Focus,
+    },
+    // reexports::wayland_server::protocol::wl_surface::WlSurface,
+    // utils::Serial,
+    wayland::selection::data_device::WaylandDndGrabHandler,
+};
+
+// Handles client-initiated Wayland drags (replaces ClientDndGrabHandler)
+impl WaylandDndGrabHandler for FeatherCompositor {
+    fn dnd_requested<S: Source>(
+        &mut self,
+        source: S,
+        icon: Option<WlSurface>,
+        seat: Seat<Self>,
+        serial: Serial,
+        type_: GrabType,
+    ) {
+        match type_ {
+            GrabType::Pointer => {
+                let Some(pointer) = seat.get_pointer() else { return };
+                let Some(start_data) = pointer.grab_start_data() else { return };
+
+                // Store `icon` if you render drag icons, just as you did in `started(...)`
+                let grab = DnDGrab::new_pointer(&self.display_handle, start_data, source, seat);
+                pointer.set_grab(self, grab, serial, Focus::Keep);
+            }
+            GrabType::Touch => {
+                let Some(touch) = seat.get_touch() else { return };
+                let Some(start_data) = touch.grab_start_data() else { return };
+
+                let grab = DnDGrab::new_touch(&self.display_handle, start_data, source, seat);
+                touch.set_grab(self, grab, serial);
+            }
+        }
+    }
+}
+
+// Handles compositor-wide DnD lifecycle events (replaces ServerDndGrabHandler)
+/// Desktop icons or Drop Shelf items dragged into programs
+impl DndGrabHandler for FeatherCompositor {
+    fn dropped(
+        &mut self,
+        target: Option<smithay::input::dnd::DndTarget<'_, Self>>,
+        validated: bool,
+        seat: Seat<Self>,
+        location: smithay::utils::Point<f64, smithay::utils::Logical>,
+    ) {
+        // Move your cleanup / drop logic from the old `ClientDndGrabHandler::dropped` here
+    }
+}
 
 impl PrimarySelectionHandler for FeatherCompositor {
-    fn primary_selection_state(&self) -> &PrimarySelectionState {
-        &self.primary_selection_state
+    fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
+        &mut self.primary_selection_state
     }
 }
 
 impl smithay::wayland::selection::ext_data_control::DataControlHandler for FeatherCompositor {
-    fn data_control_state(&self) -> &smithay::wayland::selection::ext_data_control::DataControlState {
-        &self.ext_data_control_state
+    fn data_control_state(&mut self) -> &mut smithay::wayland::selection::ext_data_control::DataControlState {
+        &mut self.ext_data_control_state
     }
 }
 
 impl smithay::wayland::selection::wlr_data_control::DataControlHandler for FeatherCompositor {
-    fn data_control_state(&self) -> &smithay::wayland::selection::wlr_data_control::DataControlState {
-        &self.wlr_data_control_state
+    fn data_control_state(&mut self) -> &mut smithay::wayland::selection::wlr_data_control::DataControlState {
+        &mut self.wlr_data_control_state
     }
 }
 
@@ -1103,9 +1197,9 @@ impl smithay::wayland::input_method::InputMethodHandler for FeatherCompositor {
             .map_or_else(Rectangle::default, |w| Rectangle::new((0, 0).into(), (w.width, w.height).into()))
     }
 }
-smithay::delegate_input_method_manager!(FeatherCompositor);
-smithay::delegate_text_input_manager!(FeatherCompositor);
-smithay::delegate_virtual_keyboard_manager!(FeatherCompositor);
+// smithay::delegate_input_method_manager!(FeatherCompositor);
+// smithay::delegate_text_input_manager!(FeatherCompositor);
+// smithay::delegate_virtual_keyboard_manager!(FeatherCompositor);
 
 impl DrmSyncobjHandler for FeatherCompositor {
     fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
@@ -1162,7 +1256,11 @@ impl SeatHandler for FeatherCompositor {
     }
 }
 
-impl TabletSeatHandler for FeatherCompositor {}
+// todo2
+// impl TabletSeatHandler for FeatherCompositor {}
+impl smithay::input::tablet::TabletSeatHandler for FeatherCompositor {
+    type ToolFocus = WlSurface;
+}
 
 /// Decides whether an `xdg_activation_v1.activate` request should raise `target_id`.
 /// Compositor-minted tokens (launches, notifications, tray) are always honored; client-minted
@@ -1265,26 +1363,26 @@ impl XdgActivationHandler for FeatherCompositor {
     }
 }
 
-delegate_xdg_shell!(FeatherCompositor);
-delegate_xdg_decoration!(FeatherCompositor);
-delegate_xdg_foreign!(FeatherCompositor);
-delegate_xdg_dialog!(FeatherCompositor);
-smithay::delegate_kde_decoration!(FeatherCompositor);
-delegate_xdg_activation!(FeatherCompositor);
-delegate_compositor!(FeatherCompositor);
-delegate_shm!(FeatherCompositor);
-delegate_dmabuf!(FeatherCompositor);
-delegate_drm_syncobj!(FeatherCompositor);
-delegate_seat!(FeatherCompositor);
-delegate_data_device!(FeatherCompositor);
-delegate_primary_selection!(FeatherCompositor);
-smithay::delegate_ext_data_control!(FeatherCompositor);
-smithay::delegate_data_control!(FeatherCompositor);
-delegate_output!(FeatherCompositor);
-delegate_viewporter!(FeatherCompositor);
-delegate_fractional_scale!(FeatherCompositor);
-delegate_cursor_shape!(FeatherCompositor);
-smithay::delegate_presentation!(FeatherCompositor);
+// delegate_xdg_shell!(FeatherCompositor);
+// delegate_xdg_decoration!(FeatherCompositor);
+// delegate_xdg_foreign!(FeatherCompositor);
+// delegate_xdg_dialog!(FeatherCompositor);
+// smithay::delegate_kde_decoration!(FeatherCompositor);
+// delegate_xdg_activation!(FeatherCompositor);
+// delegate_compositor!(FeatherCompositor);
+// delegate_shm!(FeatherCompositor);
+// delegate_dmabuf!(FeatherCompositor);
+// delegate_drm_syncobj!(FeatherCompositor);
+// delegate_seat!(FeatherCompositor);
+// delegate_data_device!(FeatherCompositor);
+// delegate_primary_selection!(FeatherCompositor);
+// smithay::delegate_ext_data_control!(FeatherCompositor);
+// smithay::delegate_data_control!(FeatherCompositor);
+// delegate_output!(FeatherCompositor);
+// delegate_viewporter!(FeatherCompositor);
+// delegate_fractional_scale!(FeatherCompositor);
+// delegate_cursor_shape!(FeatherCompositor);
+// smithay::delegate_presentation!(FeatherCompositor);
 
 #[cfg(test)]
 mod activation_tests {

@@ -686,7 +686,11 @@ fn create_clamped_texture(
     size: (i32, i32),
 ) -> Option<GlesTexture> {
     let tex: GlesTexture = renderer
-        .create_buffer(Fourcc::Abgr8888, size.into())
+        // .create_buffer(Fourcc::Abgr8888, size.into())
+        // Why Abgr2101010 / Argb2101010? Unlike Xrgb2101010, these formats keep a 2-bit alpha channel (GL_RGB10_A2), which matches DOWN_SHADER / UP_SHADER writing gl_FragColor = vec4(..., 1.0) * alpha and preserves 10 bits per RGB channel across all 4 Dual-Kawase passes.
+        .create_buffer(Fourcc::Abgr2101010, size.into())
+        .or_else(|_| renderer.create_buffer(Fourcc::Argb2101010, size.into()))
+        .or_else(|_| renderer.create_buffer(Fourcc::Abgr8888, size.into()))
         .ok()?;
     let id = tex.tex_id();
     let _ = renderer.with_context(|gl| unsafe {
@@ -1037,6 +1041,7 @@ impl RenderElement<GlesRenderer> for GlassElement {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
+        cache: Option<&smithay::utils::user_data::UserDataMap>, // todo2
     ) -> Result<(), GlesError> {
         let orig = self.inner.geometry(Scale::from(1.0));
         let sx = dst.size.w as f32 / orig.size.w.max(1) as f32;
@@ -1069,7 +1074,7 @@ impl RenderElement<GlesRenderer> for GlassElement {
             Uniform::new("uv_max_y", self.uv_max_y),
         ];
         frame.override_default_tex_program(self.program.clone(), uniforms.to_vec());
-        let res = RenderElement::<GlesRenderer>::draw(&self.inner, frame, src, dst, damage, opaque_regions);
+        let res = RenderElement::<GlesRenderer>::draw(&self.inner, frame, src, dst, damage, opaque_regions, None); // todo2 cache
         frame.clear_tex_program_override();
         res
     }

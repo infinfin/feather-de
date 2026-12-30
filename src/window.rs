@@ -316,6 +316,7 @@ pub struct ManagedWindow {
     pub mapped_at: Option<std::time::Instant>,
     /// Marked modal by the client via `xdg_wm_dialog_v1`
     pub modal: bool,
+    pub dialog: bool,
     /// Client draws its own shadow outside of its window geometry
     pub client_shadow: bool,
     pub activated: bool,
@@ -340,6 +341,7 @@ pub struct ManagedWindow {
     pub pip_corner: crate::pip::PipCorner,
     pub pip_saved: Option<crate::pip::PipSaved>,
     /// From the window memory, used when the window first shows
+    pub remembered_width: Option<f32>,
     pub remembered_place: Option<(i32, i32)>,
     pub remembered_space: Option<u32>,
     /// Goes to the Подложка when it first shows; true: without opening it
@@ -493,7 +495,7 @@ impl ManagedWindow {
         Self {
             settings_ticket: None,
             id,
-            title: "Окно Wayland".to_string(),
+            title: "<Wayland>".to_string(),
             app_id: String::new(),
             x: 0,
             y: 0,
@@ -505,6 +507,7 @@ impl ManagedWindow {
             mapped: false,
             mapped_at: None,
             modal: false,
+            dialog: false,
             client_shadow: false,
             activated: false,
             suspended: false,
@@ -524,6 +527,7 @@ impl ManagedWindow {
             pip_ghost: false,
             pip_corner: crate::pip::PipCorner::default(),
             pip_saved: None,
+            remembered_width: None,
             remembered_place: None,
             remembered_space: None,
             remembered_scratch: None,
@@ -577,6 +581,7 @@ impl ManagedWindow {
             mapped: true,
             mapped_at: Some(std::time::Instant::now()),
             modal: false,
+            dialog: false,
             client_shadow: false,
             activated: false,
             suspended: false,
@@ -596,6 +601,7 @@ impl ManagedWindow {
             pip_ghost: false,
             pip_corner: crate::pip::PipCorner::default(),
             pip_saved: None,
+            remembered_width: None,
             remembered_place: None,
             remembered_space: None,
             remembered_scratch: None,
@@ -634,7 +640,7 @@ impl ManagedWindow {
 
     /// Transient child (`xdg_toplevel.set_parent` / `xdg_foreign`) or modal dialog (`xdg_wm_dialog_v1`)
     pub fn is_dialog(&self) -> bool {
-        self.has_parent() || self.modal
+        self.has_parent() || self.modal || self.dialog
     }
 
     /// Visible and able to receive input
@@ -656,6 +662,7 @@ impl ManagedWindow {
     }
 
     pub fn draws_shadow(&self) -> bool {
+        // if true { return !self.fullscreen && !self.maximized; }
         !self.fullscreen && !self.maximized && (self.has_titlebar() || !self.client_shadow)
     }
 
@@ -1088,9 +1095,61 @@ impl ManagedWindow {
                 }
             }
             WindowBackend::Wayland(ref toplevel) => {
-                toplevel.with_pending_state(|state| {
+                let changed = toplevel.with_pending_state(|state| {
+                    //     if set_resizing { state.states.set(xdg_toplevel::State::Resizing); }
+                    // state.states.set(xdg_toplevel::State::Resizing);
+                    let prev = state.size;
                     state.size = Some((w, h).into());
+                    prev != state.size
                 });
+                
+                // see comsmic: mapped.latest_size_committed()
+                /*
+                let latest_size_committed = with_states(toplevel.wl_surface(), |states| {
+                    let attributes = states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .unwrap()
+                        .lock()
+                        .unwrap();
+
+                    use smithay::wayland::shell::xdg::ToplevelCachedState;
+                    let current_server = attributes.current_server_state();
+                    let mut guard = states.cached_state.get::<ToplevelCachedState>();
+                    if guard
+                        .current()
+                        .last_acked
+                        .as_ref()
+                        .is_some_and(|configure| configure.state.size == current_server.size)
+                    {
+                        // The window had committed for our previous size change, so we can
+                        // change the size again.
+                        true
+                    } else {
+                        // The window had not committed for our previous size change yet.
+                        // This throttling is done because some clients do not batch size requests,
+                        // leading to bad behavior with very fast input devices (i.e. a 1000 Hz
+                        // mouse). This throttling also helps interactive resize transactions
+                        // preserve visual consistency.
+                        false
+                    }
+                });
+                 */
+                // if changed {
+                // if changed && latest_size_committed {
+                //     let ready = self.pending_resize_configure.is_none_or(|(_, sent_at)| {
+                //         sent_at.elapsed() >= std::time::Duration::from_millis(32)
+                //     });
+                //     if ready {
+                //         if let Some(serial) = toplevel.send_pending_configure() {
+                //             self.pending_resize_configure = Some((serial, std::time::Instant::now()));
+                //         }
+                //     }
+                // }
+                // return;
+                let latest_size_committed = true;
+                if !changed || !latest_size_committed { return; }
+
                 // Before the initial commit the size simply rides along with the first configure
                 if toplevel.is_initial_configure_sent() {
                     toplevel.send_pending_configure();
@@ -1191,6 +1250,9 @@ impl ManagedWindow {
         if let Some(app_id) = app_id.filter(|s| !s.is_empty() && *s != self.app_id) {
             self.app_id = app_id; changed = true;
         }
+        if changed && self.title == "Picture-in-Picture" {
+            self.pip = true;
+        }
         changed
     }
 
@@ -1202,21 +1264,21 @@ impl ManagedWindow {
         };
         let wl_surface = toplevel.wl_surface();
 
-        let (new_title, new_app_id, geometry) = with_states(wl_surface, |states| {
-            let (t, a) = states
+        let (new_title, new_app_id, dialog_hint, geometry) = with_states(wl_surface, |states| {
+            let (t, a, d) = states
                 .data_map
                 .get::<XdgToplevelSurfaceData>()
                 .map(|data| {
                     let role = data.lock().unwrap();
-                    (role.title.clone(), role.app_id.clone())
+                    (role.title.clone(), role.app_id.clone(), Some(role.dialog_hint))
                 })
-                .unwrap_or((None, None));
+                .unwrap_or((None, None, None));
             let geo = states
                 .cached_state
                 .get::<SurfaceCachedState>()
                 .current()
                 .geometry;
-            (t, a, geo)
+            (t, a, d, geo)
         });
 
         if let Some(t) = new_title {
@@ -1230,6 +1292,21 @@ impl ManagedWindow {
             if !a.is_empty() && a != self.app_id {
                 self.app_id = a;
                 changes.title_changed = true;
+            }
+        }
+        if changes.title_changed && self.title == "Picture-in-Picture" {
+            self.pip = true;
+        }
+
+        if let Some(hint) = dialog_hint {
+            // see cosmic is_modal_dialog()
+            // states.data_map.get::<XdgToplevelSurfaceData>().unwrap().lock().unwrap().dialog_hint == ToplevelDialogHint::Modal;
+            let was_modal = self.modal;
+            use smithay::wayland::shell::xdg::dialog::ToplevelDialogHint;
+            self.modal = matches!(hint, ToplevelDialogHint::Modal);
+            self.dialog = matches!(hint, ToplevelDialogHint::Modal | ToplevelDialogHint::Dialog);
+            if was_modal || self.modal {
+                // shell.notify(format!("modal: {} {}", self.app_id, matches!(hint, ToplevelDialogHint::Dialog)), format!("{}", self.title));
             }
         }
 

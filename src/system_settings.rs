@@ -322,6 +322,7 @@ pub struct Panel {
     pub typing_volume_drag: Option<(R, u8)>,
 }
 pub struct Context<'a> {
+    pub als_lux: f32,
     pub system: crate::system_preferences::State,
     pub pointer: crate::settings::Pointer,
     pub power: crate::power::Preferences,
@@ -366,6 +367,7 @@ pub struct Context<'a> {
 }
 
 pub struct FrameJob {
+    pub als_lux: f32,
     pub system: crate::system_preferences::State,
     pub pointer: crate::settings::Pointer,
     pub power: crate::power::Preferences,
@@ -423,6 +425,7 @@ impl FrameJob {
         win: &crate::window::ManagedWindow,
     ) -> Self {
         Self {
+            als_lux: c.als_lux,
             system: c.system.clone(),
             pointer: c.pointer.clone(),
             power: c.power,power_ready:c.power_ready,
@@ -473,6 +476,7 @@ impl FrameJob {
     }
     pub fn context(&self) -> Context<'_> {
         Context {
+            als_lux: self.als_lux,
             system: self.system.clone(),
             pointer: self.pointer.clone(),
             power:self.power,power_ready:self.power_ready,
@@ -517,10 +521,19 @@ impl FrameJob {
 /// Scrolled content above this line (content coordinates) is hidden under the toolbar.
 const TOOLBAR_CLIP: f32 = 12.0;
 /// Sidebar groups, like the sections of macOS System Settings.
+/*
 const SIDEBAR: [&[Page]; 3] = [
     &[Page::Appearance, Page::Accessibility, Page::Desktop, Page::Displays],
     &[Page::Network, Page::Bluetooth, Page::Keyboard, Page::Pointer, Page::Sound],
     &[Page::Notifications, Page::Privacy, Page::Defaults, Page::Language, Page::DateTime, Page::Power],
+];
+ */
+// todo Users Security Services Laptops
+// File index and search
+const SIDEBAR: [&[Page]; 3] = [
+    &[Page::Network, Page::Bluetooth, Page::Keyboard, Page::Pointer, Page::Sound],
+    &[Page::Displays, Page::Desktop, Page::Appearance, Page::Accessibility, Page::Power],
+    &[Page::Language, Page::DateTime, Page::Defaults, Page::Notifications, Page::Privacy],
 ];
 fn side_width(w: f32) -> f32 {
     if w >= 720.0 {
@@ -1654,6 +1667,9 @@ impl Panel {
             }
             Page::Power => {
                 l.hero(Page::Power);
+                l.begin();
+                l.row(52.0, "ALS", format!("{}", c.als_lux), Style::Row, None);
+                l.end();
                 if let Some(battery) = c.battery {
                     l.begin();
                     l.row(52.0, "Батарея", battery.describe(), Style::Row, None);
@@ -3881,6 +3897,7 @@ impl crate::FeatherCompositor {
     }
     pub fn settings_context(&self) -> Context<'_> {
         Context {
+            als_lux: self.auto_brightness.last_als_lux,
             system: self.system_preferences.clone(),
             pointer: self.pointer_config.clone(),
             power:self.power.preferences,power_ready:self.power.ready,
@@ -4584,6 +4601,7 @@ impl crate::FeatherCompositor {
                 self.sticky_keys = !self.sticky_keys;
                 if !self.sticky_keys {
                     let time = self.start_time.elapsed().as_millis() as u32;
+                    let time = smithay::backend::input::InputTime::from_millis(time);
                     self.release_latched_modifiers(time);
                 }
                 self.save_settings();
